@@ -14,6 +14,9 @@ fi
 
 # Everything the app writes stays in this directory.
 export DATABASE_FILE="$PWD/bot.db"
+# Status lines are printed with print(); without this they sit in a buffer when
+# stdout is redirected to litebot.log and the log looks like the bot never started.
+export PYTHONUNBUFFERED=1
 
 WITH_BOT="${1:-}"
 if [[ "$WITH_BOT" == "--with-bot" ]]; then

@@ -1110,7 +1110,7 @@ async def set_bot_commands(bot_instance) -> None:
     try:
         await bot_instance.set_my_commands([BotCommand(command=command, description=text) for command, text in BOT_COMMANDS_PUBLIC])
     except Exception as error:
-        print("Could not publish the command menu:", error)
+        print("Could not publish the command menu:", error, flush=True)
 
 
 async def delete_webhook_with_retry(bot_instance, attempts: int = 3, base_delay: float = 2.0) -> bool:
@@ -9356,6 +9356,33 @@ async def reject_topup_callback(
     await callback.answer("رد شد.")
 
 
+def ensure_port_is_free(host: str, port: int) -> None:
+    """Fail with a clear message before uvicorn does.
+
+    uvicorn reacts to a bind failure with SystemExit, which is a BaseException:
+    it bypasses every `except Exception` and kills the process with code 3,
+    so a supervisor restarts it in a loop with no explanation.
+    """
+    family = socket.AF_INET6 if ":" in (host or "") else socket.AF_INET
+    target = host or ("::" if family == socket.AF_INET6 else "0.0.0.0")
+    try:
+        addrinfo = socket.getaddrinfo(None if target in ("0.0.0.0", "::") else target, port, family, socket.SOCK_STREAM)
+    except socket.gaierror as error:
+        raise RuntimeError(f"آدرس وب‌پنل ({host}) معتبر نیست: {error}") from error
+    for family, kind, proto, _canonname, address in addrinfo:
+        probe = socket.socket(family, kind, proto)
+        try:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(address)
+        except OSError as error:
+            raise RuntimeError(
+                f"پنل وب روی {target}:{port} بالا نیامد؛ این پورت اشغال است یا قابل استفاده نیست ({error.strerror or error}). "
+                "WEB_PORT را در .env عوض کن یا برنامه‌ای که این پورت را گرفته ببند."
+            ) from error
+        finally:
+            probe.close()
+
+
 async def main():
     if not bot:
         raise RuntimeError("BOT_TOKEN is required when starting the Telegram bot.")
@@ -9382,6 +9409,7 @@ async def main():
             port=int(os.getenv("WEB_PORT", "8090")),
             log_level="info",
         )
+        ensure_port_is_free(web_config.host, web_config.port)
         web_server = uvicorn.Server(web_config)
         web_task = asyncio.create_task(web_server.serve())
 
@@ -9391,10 +9419,10 @@ async def main():
         await set_bot_commands(bot)
         webhook_ready = await delete_webhook_with_retry(bot, attempts=3, base_delay=2)
         if webhook_ready:
-            print("Telegram webhook cleared.")
+            print("Telegram webhook cleared.", flush=True)
         else:
-            print("Telegram is currently unreachable; polling will continue and retry.")
-        print("Bot started...")
+            print("Telegram is currently unreachable; polling will continue and retry.", flush=True)
+        print("Bot started...", flush=True)
 
         # اطلاع‌رسانی خودکار نصب/راه‌اندازی موفق به سوپرادمین‌ها.
         # فقط یک‌بار در هر استارتاپ ارسال می‌شود و مقادیر حساس را شامل نمی‌شود.
