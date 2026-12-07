@@ -606,8 +606,8 @@ async def web_admin(request: Request):
         body = Template("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password)
         title="کنترل Bot و تنظیمات"
     elif section=="panels":
-        rows=connection.execute("select id,name,base_url,active,subscription_url,api_token from xui_panels order by id desc").fetchall()
-        body=Template("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table }}" + "</div>").render(table=Template("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
+        rows=connection.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
+        body=Template("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table }}" + "</div>").render(table=Template("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td><span class='badge info'>{{{'xui':'3x-ui','pasarguard':'PasarGuard'}.get(r['panel_type'],'3x-ui')}}</span></td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
     elif section=="products":
         rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
         body=Template("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
@@ -615,12 +615,13 @@ async def web_admin(request: Request):
         rows=connection.execute("select products.*, categories.name as category_name from products join categories on categories.id=products.category_id join xui_panels on xui_panels.id=categories.panel_id where products.active=1 and categories.active=1 and xui_panels.active=1 order by products.id desc").fetchall()
         body=Template("""<div class='card'><h2>محصولات قابل نمایش برای کاربر</h2><p class='muted'>فقط محصولاتی که کاربر می‌تواند ببیند و بخرد؛ همه از پنل‌های متصل ساخته می‌شوند.</p><div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>مدل پنل</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name']}}</td></tr>{% else %}<tr><td colspan='5'>محصول فعالی برای فروش وجود ندارد.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows); title="محصولات قابل نمایش برای کاربر"
     elif section=="panel-status":
-        rows=connection.execute("select id,name,base_url,active,subscription_url,api_token from xui_panels order by id desc").fetchall()
+        rows=connection.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
         status_rows=[]
         for panel in rows:
             try:
                 snapshot=await fetch_panel_status(dict(panel))
-            except Exception:
+            except Exception as error:
+                print(f"panel status check failed for panel {panel['id']} ({panel['name']}): {type(error).__name__}: {error}")
                 snapshot={"reachable": False, "latency_ms": None, "api": "offline", "server_status": None, "inbounds": [], "error": "بررسی وضعیت پنل با خطای داخلی مواجه شد."}
             status_rows.append({"panel": panel, "status": snapshot, "text": panel_status_text(panel, snapshot)})
         body=Template("""<div class='card'><h2>وضعیت و سلامت پنل‌ها</h2><p class='muted'>Ping شبکه، دسترسی پایه و اطلاعات عمومی سلامت نمایش داده می‌شود؛ API Token هرگز نمایش داده نمی‌شود.</p></div><div class='card'><div class='table-wrap'><table><tr><th>پنل</th><th>آدرس</th><th>وضعیت سرور</th><th>Ping</th><th>API</th><th>جزئیات</th></tr>{% for item in rows %}<tr><td>{{item['panel']['name']}}</td><td>{{item['panel']['base_url']}}</td><td>{% if item['status']['reachable'] %}<span class='badge'>آنلاین</span>{% else %}<span class='badge off'>آفلاین</span>{% endif %}</td><td>{{item['status']['latency_ms'] or '—'}} {% if item['status']['latency_ms'] %}ms{% endif %}</td><td>{{item['status']['api']}}</td><td>{{item['status']['error'] or 'اتصال TCP برقرار است'}}</td></tr>{% else %}<tr><td colspan='6'>پنلی ثبت نشده است.</td></tr>{% endfor %}</table></div></div>""").render(rows=status_rows); title="وضعیت پنل‌ها"
@@ -643,18 +644,35 @@ async def web_login(request: Request):
         response=RedirectResponse("/admin",status_code=303); response.set_cookie(WEB_SESSION_COOKIE, token, httponly=True, samesite="strict", secure=os.getenv("WEB_COOKIE_SECURE","0")=="1", max_age=WEB_SESSION_TTL); return response
     return web_login_page("رمز نادرست است یا WEB_ADMIN_PASSWORD تنظیم نشده.")
 
+# One form for both panel types. The fields that depend on the type are
+# toggled client-side, and validated again on the server.
+PANEL_FORM_HTML = """<div class='card'><h2>افزودن پنل</h2><form method='post' class='form-grid'>
+<div class='field'><label>نوع پنل</label><select name='panel_type' id='panel_type'><option value='xui'>3x-ui</option><option value='pasarguard'>PasarGuard</option></select></div>
+<div class='field'><label>نام پنل</label><input name='name' required placeholder='مثلاً آلمان ۱'></div>
+<div class='field'><label>آدرس پنل</label><input name='base_url' placeholder='https://panel.example.com' required><div class='hint' data-for='pasarguard' hidden>آدرس داشبورد PasarGuard، همراه با پورت؛ مثل https://panel.example.com:2087</div></div>
+<div class='field' data-for='xui'><label>لینک Subscription نمونه</label><input name='subscription_url' placeholder='https://sub.example.com/sub/{sub_id}'><div class='hint'>یک لینک ساب از همین پنل کپی کن؛ ربات بقیه را می‌سازد. می‌توانی از {sub_id} در قالب استفاده کنی.</div></div>
+<div class='field'><label>API Key</label><input name='api_token' type='password' required><div class='hint' data-for='xui'>توکن API از تنظیمات پنل 3x-ui.</div><div class='hint' data-for='pasarguard' hidden>کلیدی که با pg_key_ شروع می‌شود، از بخش API Keys در تنظیمات PasarGuard.</div></div>
+<div class='form-actions'><button class='btn'>ذخیره پنل</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>
+<script>(function(){var sel=document.getElementById('panel_type');function sync(){var t=sel.value;document.querySelectorAll('[data-for]').forEach(function(el){var on=el.getAttribute('data-for')===t;el.hidden=!on;el.querySelectorAll('input').forEach(function(i){i.disabled=!on})})}sel.addEventListener('change',sync);sync()})();</script>"""
+
+
 @app.get("/admin/panel/new", response_class=HTMLResponse)
 def web_panel_new(request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
-    return web_render("panels", "افزودن پنل", """<div class='card'><h2>افزودن پنل</h2><form method='post' class='form-grid'><div class='field'><label>نام پنل</label><input name='name' required placeholder='مثلاً پنل آلمان ۱'></div><div class='field'><label>آدرس پنل</label><input name='base_url' placeholder='https://panel.example' required></div><div class='field'><label>لینک Subscription نمونه</label><input name='subscription_url' required></div><div class='field'><label>API Token</label><input name='api_token' type='password' required></div><div class='form-actions'><button class='btn'>ذخیره پنل</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>""", request)
+    return web_render("panels", "افزودن پنل", PANEL_FORM_HTML, request)
 
 @app.post("/admin/panel/new")
 async def web_panel_create(request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
-    form=await request.form(); name=str(form.get("name") or "").strip(); base_url=normalize_xui_base_url(str(form.get("base_url") or "").strip()); subscription_url=str(form.get("subscription_url") or "").strip(); api_token=str(form.get("api_token") or "").strip()
-    if not name or not base_url or not subscription_url or not api_token: return web_render("panels","افزودن پنل","<div class='card'>همه فیلدها الزامی هستند.</div>",request)
+    form=await request.form(); name=str(form.get("name") or "").strip(); base_url=normalize_xui_base_url(str(form.get("base_url") or "").strip()); subscription_url=str(form.get("subscription_url") or "").strip(); api_token=str(form.get("api_token") or "").strip(); panel_type=str(form.get("panel_type") or "xui").strip().lower()
+    error = None
+    if panel_type not in PANEL_TYPES: error = "نوع پنل معتبر نیست."
+    elif not name or not base_url or not api_token: error = "نام، آدرس و API Key الزامی هستند."
+    elif panel_type == "xui" and not subscription_url: error = "برای پنل 3x-ui لینک Subscription نمونه الزامی است."
+    elif panel_type == "xui" and not subscription_url.startswith(("http://", "https://")): error = "لینک Subscription باید با http:// یا https:// شروع شود."
+    if error: return web_render("panels", "افزودن پنل", f"<div class='card'><p>{error}</p><a class='btn secondary' href='/admin/panel/new'>بازگشت</a></div>", request)
     try:
-        con=get_db(); con.execute("insert into xui_panels(name,base_url,subscription_url,api_token,active,created_at) values(?,?,?,?,1,?)",(name,base_url,subscription_url,api_token,now_text())); con.commit(); con.close()
+        create_xui_panel(name, base_url, api_token, subscription_url or None, panel_type=panel_type)
     except sqlite3.IntegrityError:
         return web_render("panels", "افزودن پنل", "<div class='card'>پنلی با این نام قبلاً ثبت شده است.</div>", request)
     return RedirectResponse("/admin?section=panels",status_code=303)
@@ -662,17 +680,19 @@ async def web_panel_create(request: Request):
 @app.get("/admin/panel/{panel_id}/edit", response_class=HTMLResponse)
 async def web_panel_edit(panel_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
-    con=get_db(); panel=con.execute("select id,name,base_url,subscription_url,active from xui_panels where id=?", (panel_id,)).fetchone(); con.close()
+    con=get_db(); panel=con.execute("select id,name,base_url,subscription_url,active,panel_type from xui_panels where id=?", (panel_id,)).fetchone(); con.close()
     if not panel: return web_render("panels", "پنل پیدا نشد", "<div class='card'>پنل وجود ندارد.</div>", request)
-    body=Template("""<div class='card'><h2>ویرایش پنل</h2><p class='muted'>API Token برای امنیت قابل مشاهده نیست؛ اگر خالی بماند، همان مقدار قبلی حفظ می‌شود.</p><form method='post' class='form-grid'><div class='field'><label>نام پنل</label><input name='name' value='{{p['name']}}' required></div><div class='field'><label>آدرس پنل</label><input name='base_url' value='{{p['base_url']}}' required></div><div class='field'><label>لینک Subscription نمونه</label><input name='subscription_url' value='{{p['subscription_url'] or ''}}' required></div><div class='field'><label>API Token جدید (اختیاری)</label><input name='api_token' type='password' placeholder='بدون تغییر'></div><div class='field'><label>وضعیت</label><select name='active'><option value='1' {% if p['active'] %}selected{% endif %}>فعال</option><option value='0' {% if not p['active'] %}selected{% endif %}>غیرفعال</option></select></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>""").render(p=panel)
+    body=Template("""<div class='card'><h2>ویرایش پنل</h2><p class='muted'>API Token برای امنیت قابل مشاهده نیست؛ اگر خالی بماند، همان مقدار قبلی حفظ می‌شود.</p><form method='post' class='form-grid'><div class='field'><label>نام پنل</label><input name='name' value='{{p['name']}}' required></div><div class='field'><label>آدرس پنل</label><input name='base_url' value='{{p['base_url']}}' required></div>{% if p['panel_type'] != 'pasarguard' %}<div class='field'><label>لینک Subscription نمونه</label><input name='subscription_url' value='{{p['subscription_url'] or ''}}' required></div>{% endif %}<div class='field'><label>API Token جدید (اختیاری)</label><input name='api_token' type='password' placeholder='بدون تغییر'></div><div class='field'><label>وضعیت</label><select name='active'><option value='1' {% if p['active'] %}selected{% endif %}>فعال</option><option value='0' {% if not p['active'] %}selected{% endif %}>غیرفعال</option></select></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>""").render(p=panel)
     return web_render("panels", "ویرایش پنل", body, request)
 
 @app.post("/admin/panel/{panel_id}/edit")
 async def web_panel_edit_save(panel_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     form=await request.form(); name=str(form.get("name") or "").strip(); base_url=str(form.get("base_url") or "").strip(); sub=str(form.get("subscription_url") or "").strip(); token=str(form.get("api_token") or ""); active=1 if str(form.get("active")) == "1" else 0
-    if not name or not base_url or not sub: return web_render("panels", "ویرایش پنل", "<div class='card'>نام، آدرس و لینک Subscription الزامی است.</div>", request)
-    con=get_db()
+    con=get_db(); ptype = panel_type_of(con.execute("select panel_type from xui_panels where id=?", (panel_id,)).fetchone() or {})
+    if not name or not base_url: con.close(); return web_render("panels", "ویرایش پنل", "<div class='card'>نام و آدرس الزامی است.</div>", request)
+    if ptype != "pasarguard" and not sub: con.close(); return web_render("panels", "ویرایش پنل", "<div class='card'>برای پنل 3x-ui لینک Subscription الزامی است.</div>", request)
+    sub = sub or None
     if token: con.execute("update xui_panels set name=?,base_url=?,subscription_url=?,api_token=?,active=? where id=?", (name,normalize_xui_base_url(base_url),sub,token,active,panel_id))
     else: con.execute("update xui_panels set name=?,base_url=?,subscription_url=?,active=? where id=?", (name,normalize_xui_base_url(base_url),sub,active,panel_id))
     con.commit(); con.close(); return RedirectResponse("/admin?section=panels", status_code=303)
@@ -782,7 +802,7 @@ async def web_panel_test(panel_id: int, request: Request):
     message="پنل پیدا نشد."
     if panel:
         try:
-            result=await panel_client(panel).list_inbounds(); message="اتصال موفق است؛ inboundها دریافت شدند." if result is not None else "پاسخ معتبری از پنل دریافت نشد."
+            result=await panel_client(panel).list_inbounds(); unit="گروه" if panel_type_of(panel) == "pasarguard" else "inbound"; message=f"اتصال موفق است؛ {len(result)} {unit} دریافت شد." if result is not None else "پاسخ معتبری از پنل دریافت نشد."
         except XUIError:
             message="اتصال ناموفق بود. جزئیات حساس نمایش داده نمی‌شود."
     return web_render("panels","تست اتصال",f"<div class='card'>{message}</div>",request)
@@ -911,13 +931,14 @@ async def web_user_balance(telegram_id: int, request: Request):
 async def web_panel_status(request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con = get_db()
-    panels = con.execute("select id,name,base_url,active,subscription_url,api_token from xui_panels order by id desc").fetchall()
+    panels = con.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
     con.close()
     rows = []
     for panel in panels:
         try:
             snapshot = await fetch_panel_status(dict(panel))
-        except Exception:
+        except Exception as error:
+            print(f"panel status check failed for panel {panel['id']} ({panel['name']}): {type(error).__name__}: {error}")
             snapshot = {"reachable": False, "latency_ms": None, "api": "offline", "server_status": None, "inbounds": [], "error": "بررسی وضعیت پنل با خطای داخلی مواجه شد."}
         rows.append({"panel": panel, "status": snapshot})
     body = Template("""<div class='card'><h2>وضعیت واقعی پنل‌ها</h2><p class='muted'>برای هر پنل درخواست احراز هویت‌شده به API ارسال می‌شود. نتیجه شامل سلامت API، Ping، CPU، RAM، Disk، Xray و inboundهاست.</p></div><div class='card'><div class='table-wrap'><table><tr><th>پنل</th><th>وضعیت API</th><th>Ping</th><th>سرور</th><th>Xray</th><th>Inbound</th><th>جزئیات</th></tr>{% for item in rows %}{% set s=item['status'] %}{% set server=s['server_status'] or {} %}{% set xray=server.get('xray') or {} %}<tr><td>{{item['panel']['name']}}<br><small>{{item['panel']['base_url']}}</small></td><td>{% if s['api']=='online' %}<span class='badge'>آنلاین</span>{% else %}<span class='badge off'>آفلاین</span>{% endif %}</td><td>{{s['latency_ms'] or '—'}}{% if s['latency_ms'] %} ms{% endif %}</td><td>CPU: {{server.get('cpu','—')}}<br>RAM: {{server.get('mem',{}).get('current','—')}} / {{server.get('mem',{}).get('total','—')}}<br>Disk: {{server.get('disk',{}).get('current','—')}} / {{server.get('disk',{}).get('total','—')}}</td><td>{{xray.get('state','—')}}<br>{{xray.get('version','—')}}</td><td>{{s['inbounds']|length}}</td><td>{{s['error'] or 'تأیید شد'}}</td></tr>{% else %}<tr><td colspan='7'>پنلی ثبت نشده است.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows)
@@ -1637,6 +1658,9 @@ def panel_client(panel, transport=None):
     # XUIClient is resolved here (not imported under another name) so that
     # tests and plugins replacing bot.XUIClient keep working. transport is
     # only forwarded when given, for the same reason.
+    # Clients are resolved here (not imported under another name) so that tests
+    # and plugins replacing bot.XUIClient / bot.PasarGuardClient keep working.
+    # transport is only forwarded when given, for the same reason.
     if panel_type_of(panel) == "pasarguard":
         return PasarGuardClient(panel, transport=transport) if transport is not None else PasarGuardClient(panel)
     return XUIClient(panel, transport=transport) if transport is not None else XUIClient(panel)
@@ -3546,12 +3570,16 @@ def get_xui_panel(panel_id: int):
     return row
 
 
-def create_xui_panel(name: str, base_url: str, api_token: str, subscription_url: str | None = None):
+def create_xui_panel(name: str, base_url: str, api_token: str, subscription_url: str | None = None, panel_type: str = "xui"):
+    """Add a panel of either type; used by the web form and the Telegram flow."""
+    panel_type = (panel_type or "xui").strip().lower()
+    if panel_type not in PANEL_TYPES:
+        raise ValueError("unsupported panel type")
     connection = get_db()
     try:
         cursor = connection.execute(
-            "INSERT INTO xui_panels (name, base_url, api_token, subscription_url, created_at) VALUES (?, ?, ?, ?, ?)",
-            (name.strip(), normalize_xui_base_url(base_url), api_token.strip(), (subscription_url or '').strip() or None, now_text()),
+            "INSERT INTO xui_panels (name, base_url, api_token, subscription_url, created_at, panel_type) VALUES (?, ?, ?, ?, ?, ?)",
+            (name.strip(), normalize_xui_base_url(base_url), api_token.strip(), (subscription_url or '').strip() or None, now_text(), panel_type),
         )
         connection.commit()
         return cursor.lastrowid
