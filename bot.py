@@ -11,6 +11,7 @@ import hmac
 import hashlib
 import socket
 import subprocess
+import weakref
 # System service operations are delegated to the fixed helper; no arbitrary commands are accepted.
 from urllib.parse import quote, urlsplit, urlunsplit
 from io import BytesIO
@@ -711,7 +712,7 @@ async def web_panel_inbounds(panel_id: int, request: Request):
     panel = get_xui_panel(panel_id)
     if not panel: return {"ok": False, "message": "پنل پیدا نشد."}
     try:
-        items = await XUIClient(panel).list_inbounds()
+        items = await panel_client(panel).list_inbounds()
     except XUIError:
         return {"ok": False, "message": "دریافت inboundهای پنل ناموفق بود."}
     return {"ok": True, "items": items}
@@ -774,7 +775,7 @@ async def web_panel_test(panel_id: int, request: Request):
     message="پنل پیدا نشد."
     if panel:
         try:
-            result=await XUIClient(panel).list_inbounds(); message="اتصال موفق است؛ inboundها دریافت شدند." if result is not None else "پاسخ معتبری از پنل دریافت نشد."
+            result=await panel_client(panel).list_inbounds(); message="اتصال موفق است؛ inboundها دریافت شدند." if result is not None else "پاسخ معتبری از پنل دریافت نشد."
         except XUIError:
             message="اتصال ناموفق بود. جزئیات حساس نمایش داده نمی‌شود."
     return web_render("panels","تست اتصال",f"<div class='card'>{message}</div>",request)
@@ -1182,6 +1183,42 @@ class XUIError(RuntimeError):
     """خطای قابل‌نمایش برای ارتباط با پنل 3x-ui."""
 
 
+# Panel clients make a handful of sequential calls per user action (add
+# client, read it back, check status). A shared AsyncClient keeps the TLS
+# connection to each panel alive instead of handshaking on every request.
+# httpx binds a client to the event loop that first used it, and the tests
+# (and nothing else) run several loops in one process, so the cache is keyed
+# weakly by the loop object itself. Keying on id(loop) is wrong: CPython
+# reuses the address of a closed loop for the next one. In production there
+# is exactly one loop.
+_HTTP_CLIENTS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _shared_http_client(transport=None) -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    per_loop = _HTTP_CLIENTS.get(loop)
+    if per_loop is None:
+        per_loop = _HTTP_CLIENTS[loop] = {}
+    key = id(transport) if transport is not None else None
+    client = per_loop.get(key)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=8.0),
+            transport=transport,
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=60.0),
+        )
+        per_loop[key] = client
+    return client
+
+
+async def close_panel_clients() -> None:
+    """Close every pooled panel client of the running loop (used on shutdown)."""
+    for client in list(_HTTP_CLIENTS.get(asyncio.get_running_loop(), {}).values()):
+        if not client.is_closed:
+            await client.aclose()
+    _HTTP_CLIENTS.pop(asyncio.get_running_loop(), None)
+
+
 def normalize_xui_base_url(value: str) -> str:
     value = (value or "").strip().rstrip("/")
     for suffix in ("/panel/api", "/panel"):
@@ -1458,7 +1495,7 @@ def panel_status_text(panel, status: dict) -> str:
 async def fetch_panel_status(panel, transport=None) -> dict:
     """Perform real authenticated API checks and return safe public details."""
     result = {"reachable": False, "latency_ms": None, "api": "offline", "server_status": None, "inbounds": [], "error": None}
-    client = XUIClient(panel, transport=transport)
+    client = panel_client(panel, transport=transport)
     started = time.perf_counter()
     try:
         server_status = await client.get_server_status()
@@ -1491,8 +1528,8 @@ class XUIClient:
         headers["Authorization"] = f"Bearer {self.token}"
         headers.setdefault("Accept", "application/json")
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
-                response = await client.request(method, self._url(path), headers=headers, **kwargs)
+            client = _shared_http_client(self.transport)
+            response = await client.request(method, self._url(path), headers=headers, **kwargs)
         except httpx.HTTPError as error:
             raise XUIError("اتصال به پنل برقرار نشد.") from error
         try:
@@ -1569,6 +1606,233 @@ class XUIClient:
 
     async def delete_client(self, email: str):
         return await self._request("POST", f"clients/del/{quote(email, safe='')}?keepTraffic=0")
+
+
+PANEL_TYPES = {"xui": "3x-ui", "pasarguard": "PasarGuard"}
+
+
+def panel_type_of(panel) -> str:
+    """Panels created before the column existed are all 3x-ui."""
+    try:
+        value = panel["panel_type"]
+    except (KeyError, IndexError, TypeError):
+        value = None
+    value = (value or "xui").strip().lower()
+    return value if value in PANEL_TYPES else "xui"
+
+
+def panel_client(panel, transport=None):
+    """Return the API client matching the panel's type.
+
+    Both clients expose the same methods, so call sites never branch on the
+    panel type. For PasarGuard the "inbound ids" of a category are group ids.
+    """
+    # XUIClient is resolved here (not imported under another name) so that
+    # tests and plugins replacing bot.XUIClient keep working. transport is
+    # only forwarded when given, for the same reason.
+    if panel_type_of(panel) == "pasarguard":
+        return PasarGuardClient(panel, transport=transport) if transport is not None else PasarGuardClient(panel)
+    return XUIClient(panel, transport=transport) if transport is not None else XUIClient(panel)
+
+
+def pasarguard_username(value: str) -> str:
+    """Fit a name to the panel rule: 3-128 chars of [a-zA-Z0-9-_@.]."""
+    name = re.sub(r"[^A-Za-z0-9_@.\-]", "", value or "")[:128]
+    if len(name) < 3:
+        name = (name + "_user") if name else "user_x"
+    return name
+
+
+class PasarGuardClient:
+    """Talks to a PasarGuard panel (https://github.com/PasarGuard/panel).
+
+    Keeps the XUIClient method names so the provisioning, trial, status and
+    traffic code works for both panel types unchanged.
+    """
+
+    def __init__(self, panel, transport=None):
+        self.base_url = normalize_xui_base_url(panel["base_url"])
+        self.token = panel["api_token"]
+        self.transport = transport
+
+    def _url(self, path: str) -> str:
+        return f"{self.base_url}/api/{path.lstrip('/')}"
+
+    async def _request(self, method: str, path: str, **kwargs):
+        headers = kwargs.pop("headers", {})
+        headers["X-Api-Key"] = self.token
+        headers.setdefault("Accept", "application/json")
+        try:
+            client = _shared_http_client(self.transport)
+            response = await client.request(method, self._url(path), headers=headers, **kwargs)
+        except httpx.HTTPError as error:
+            raise XUIError("اتصال به پنل برقرار نشد.") from error
+        if response.status_code >= 400:
+            raise XUIError(_pasarguard_error_message(response))
+        if response.status_code == 204 or not response.content:
+            return {}
+        try:
+            return response.json()
+        except ValueError as error:
+            raise XUIError(f"پاسخ پنل معتبر نیست (HTTP {response.status_code}).") from error
+
+    # ---- discovery -------------------------------------------------------
+
+    async def list_groups(self) -> list[dict]:
+        data = await self._request("GET", "groups")
+        groups = data.get("groups") if isinstance(data, dict) else data
+        return [group for group in groups or [] if isinstance(group, dict)]
+
+    async def list_inbounds(self) -> list[dict]:
+        """Groups, shaped like XUIClient.list_inbounds rows for the pickers."""
+        groups = [group for group in await self.list_groups() if not group.get("is_disabled")]
+        if not groups:
+            raise XUIError("پنل هیچ گروه فعالی برنگرداند؛ در پنل PasarGuard یک گروه بساز.")
+        return [{
+            "id": int(group["id"]),
+            "remark": str(group.get("name") or f"group {group['id']}"),
+            "protocol": "group",
+            "port": f"{len(group.get('inbound_tags') or [])} inbounds",
+        } for group in groups]
+
+    # ---- users -----------------------------------------------------------
+
+    async def add_client(self, email: str, total_gb: float, duration_days: int,
+                         telegram_id: int | None, inbound_ids: list[int],
+                         start_after_first_use: bool = False,
+                         sub_id: str | None = None) -> dict:
+        username = pasarguard_username(email)
+        if len(email or "") > 128:
+            raise XUIError("نام کاربری برای پنل PasarGuard طولانی است.")
+        if not inbound_ids:
+            raise XUIError("برای پنل PasarGuard باید حداقل یک گروه انتخاب شود.")
+        body = {
+            "username": username,
+            "status": "active",
+            "data_limit": int(max(0.0, float(total_gb)) * 1024**3),
+            "data_limit_reset_strategy": "no_reset",
+            "group_ids": [int(value) for value in inbound_ids],
+            # expire=0 is the panel's "never expires"; a zero-day plan is unlimited in time.
+            "expire": (int(time.time()) + int(duration_days) * 86400) if int(duration_days) > 0 else 0,
+        }
+        if start_after_first_use:
+            # The panel starts the timer at the first connection; expire and
+            # on_hold_expire_duration are mutually exclusive.
+            duration = max(0, int(duration_days)) * 86400
+            if duration <= 0:
+                raise XUIError("برای «شروع از اولین اتصال» مدت باید بیشتر از صفر باشد.")
+            body["status"] = "on_hold"
+            body["on_hold_expire_duration"] = duration
+            body.pop("expire")
+        data = await self._request("POST", "user", json=body)
+        user = dict(data) if isinstance(data, dict) else {}
+        # Expose the sub id under the key the shared provisioning code looks
+        # for; PasarGuard only returns the full subscription_url.
+        user["subId"] = _subscription_token(user.get("subscription_url"))
+        return {"success": True, "obj": user}
+
+    async def get_user(self, username: str) -> dict:
+        data = await self._request("GET", f"user/{quote(username, safe='')}")
+        if not isinstance(data, dict):
+            raise XUIError("اطلاعات کاربر از پنل دریافت نشد.")
+        return data
+
+    async def get_client(self, email: str) -> dict:
+        """User object plus subId/email, which the shared provisioning code reads."""
+        user = dict(await self.get_user(email))
+        user.setdefault("subId", _subscription_token(user.get("subscription_url")))
+        user.setdefault("email", user.get("username") or email)
+        return user
+
+    async def get_client_sub_id(self, email: str) -> str | None:
+        return _subscription_token((await self.get_user(email)).get("subscription_url"))
+
+    async def get_links(self, email: str) -> list[str]:
+        url = (await self.get_user(email)).get("subscription_url")
+        if not url:
+            raise XUIError("پنل برای این کاربر لینک Subscription برنگرداند.")
+        return [str(url)]
+
+    async def get_sub_links(self, sub_id: str) -> list[str]:
+        data = await self._request("GET", f"user/by-username/{quote(sub_id, safe='')}")
+        url = data.get("subscription_url") if isinstance(data, dict) else None
+        if not url:
+            raise XUIError("پنل برای این کاربر لینک Subscription برنگرداند.")
+        return [str(url)]
+
+    async def get_traffic(self, email: str) -> dict:
+        """Adapt the user object to the 3x-ui traffic shape the UI formats."""
+        user = await self.get_user(email)
+        expiry = 0
+        if user.get("expire"):
+            try:
+                expiry = int(datetime.fromisoformat(str(user["expire"])).timestamp() * 1000)
+            except ValueError:
+                expiry = 0
+        if user.get("status") == "on_hold" and user.get("on_hold_expire_duration"):
+            # Not started yet: show the full pending period as remaining time.
+            expiry = int((time.time() + int(user["on_hold_expire_duration"])) * 1000)
+        return {
+            "up": 0,
+            "down": int(user.get("used_traffic") or 0),
+            "total": int(user.get("data_limit") or 0),
+            "expiryTime": expiry,
+            "enable": user.get("status") in ("active", "on_hold"),
+        }
+
+    async def delete_client(self, email: str):
+        return await self._request("DELETE", f"user/{quote(email, safe='')}")
+
+    # ---- server ----------------------------------------------------------
+
+    async def get_server_status(self) -> dict:
+        """Adapt /api/system stats to the shape format_server_status expects."""
+        data = await self._request("GET", "system")
+        if not isinstance(data, dict):
+            raise XUIError("وضعیت سرور از پنل دریافت نشد.")
+        uptime = int(data.get("uptime_seconds") or 0)
+        return {
+            "cpu": float(data.get("cpu_usage") or 0),
+            "mem": {"current": data.get("mem_used") or 0, "total": data.get("mem_total") or 0},
+            "disk": {"current": data.get("disk_used") or 0, "total": data.get("disk_total") or 0},
+            "xray": {"state": "running", "version": str(data.get("version") or "—")},
+            "tcpCount": f"{data.get('online_users', 0)} آنلاین از {data.get('total_user', 0)}",
+        }
+
+    async def test_connection(self) -> dict:
+        """Cheapest authenticated call; needs no specific permission."""
+        data = await self._request("GET", "admin")
+        if not isinstance(data, dict):
+            raise XUIError("پاسخ معتبری از پنل دریافت نشد.")
+        return data
+
+
+def _subscription_token(url) -> str | None:
+    if not url:
+        return None
+    path = urlsplit(str(url)).path.rstrip("/")
+    return path.rsplit("/", 1)[-1] or None
+
+
+def _pasarguard_error_message(response: httpx.Response) -> str:
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        detail = None
+    if isinstance(detail, dict):  # 422: {"detail": {"field": "message"}}
+        detail = "؛ ".join(f"{key}: {value}" for key, value in detail.items())
+    if isinstance(detail, list):
+        detail = "؛ ".join(str(item.get("msg", item)) if isinstance(item, dict) else str(item) for item in detail)
+    status = response.status_code
+    if status == 401:
+        return "API Key یا نام کاربری پنل اشتباه است."
+    if status == 403:
+        return f"دسترسی این API Key کافی نیست ({detail})." if detail else "دسترسی این API Key کافی نیست."
+    if status == 404:
+        return "کاربر در پنل پیدا نشد."
+    if status == 409 and detail:
+        return f"پنل خطا داد: {detail}"
+    return f"پنل خطا داد: {detail}" if detail else f"پنل خطا داد (HTTP {status})."
 
 
 _extra_admin_ids_cache: set[int] = set()
@@ -3182,7 +3446,7 @@ def get_products():
         """
         SELECT products.*, categories.name AS category_name,
                categories.panel_id, categories.inbound_ids,
-               xui_panels.base_url, xui_panels.api_token,
+               xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
                xui_panels.subscription_url
         FROM products
         LEFT JOIN categories ON categories.id = products.category_id
@@ -3205,7 +3469,7 @@ def get_product(product_id: int):
         """
         SELECT products.*, categories.name AS category_name,
                categories.panel_id, categories.inbound_ids,
-               xui_panels.base_url, xui_panels.api_token,
+               xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
                xui_panels.subscription_url
         FROM products
         LEFT JOIN categories ON categories.id = products.category_id
@@ -3353,7 +3617,7 @@ def get_category_with_panel(category_id: int):
     connection = get_db()
     row = connection.execute(
         """
-        SELECT categories.*, xui_panels.base_url, xui_panels.api_token,
+        SELECT categories.*, xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
                xui_panels.subscription_url AS panel_subscription_url,
                (SELECT subscription_template FROM xui_panel_settings
                 WHERE panel_id = xui_panels.id) AS subscription_template,
@@ -3615,44 +3879,16 @@ def get_trial_settings():
     return row
 
 
-def create_xui_subscription(category, email: str, days: int, volume_gb: float, telegram_id: int | None = None):
-    async def _create():
-        context = dict(category)
-        client = XUIClient(context)
-        inbound_ids = category_inbound_ids(context)
-        if not inbound_ids:
-            raise XUIError("برای تست، inbound انتخاب نشده است.")
-        requested_sub_id = new_sub_id()
-        added = await client.add_client(
-            email=email,
-            total_gb=volume_gb,
-            duration_days=days,
-            telegram_id=telegram_id,
-            inbound_ids=inbound_ids,
-            start_after_first_use=True,
-            sub_id=requested_sub_id,
-        )
-        sub_id = parse_xui_sub_id(added)
-        if not sub_id:
-            try:
-                sub_id = await client.get_client_sub_id(email)
-            except XUIError:
-                pass
-        if not sub_id or str(sub_id) == str(requested_sub_id):
-            try:
-                verified_client = await client.get_client(email)
-                persisted_sub_id = parse_xui_sub_id({"success": True, "obj": verified_client})
-            except XUIError:
-                persisted_sub_id = None
-            if persisted_sub_id:
-                sub_id = persisted_sub_id
-        if not sub_id:
-            raise XUIError("پنل subId نساخت؛ لینک Subscription قابل ارسال نیست.")
-        subscription_url = build_subscription_url(context, sub_id)
-        if not subscription_url:
-            raise XUIError("لینک Subscription نمونهٔ پنل تنظیم نشده است.")
-        return {"success": True, "config": subscription_url, "links": [subscription_url], "sub_id": sub_id, "subscription_url": subscription_url}
-    return asyncio.run(_create())
+async def create_xui_subscription(category, email: str, days: int, volume_gb: float, telegram_id: int | None = None) -> dict:
+    """Create a trial subscription on the panel.
+
+    This is awaited from the Telegram handler. It used to call asyncio.run()
+    from inside the already-running event loop, which raised a RuntimeError
+    and made the free trial fail for every user.
+    """
+    provisioned = await provision_xui_subscription(dict(category), email, days, volume_gb, telegram_id or 0)
+    subscription_url = provisioned["subscription_url"]
+    return {"success": True, "config": subscription_url, "links": [subscription_url], "sub_id": provisioned["sub_id"], "subscription_url": subscription_url, "email": provisioned["email"]}
 
 
 def _extract_subscription_data(context: dict, added: dict, client_data: dict | None = None) -> tuple[str | None, str | None]:
@@ -3661,7 +3897,7 @@ def _extract_subscription_data(context: dict, added: dict, client_data: dict | N
 
 
 async def provision_xui_subscription(context: dict, email: str, days: int, volume_gb: float, telegram_id: int):
-    client = XUIClient(context)
+    client = panel_client(context)
     inbound_ids = category_inbound_ids(context)
     if not inbound_ids:
         raise XUIError("برای این محصول inbound انتخاب نشده است.")
@@ -3720,7 +3956,7 @@ def save_trial_claim(telegram_id: int, config: str):
         connection.close()
 
 
-def claim_trial(telegram_id: int):
+async def claim_trial(telegram_id: int):
     """Create a panel-backed trial; manual trial inventory is disabled."""
     setting = get_trial_settings()
     if not setting or not setting["active"] or not setting["category_id"]:
@@ -3734,7 +3970,7 @@ def claim_trial(telegram_id: int):
     if existing:
         return {"success": False, "message": "شما قبلاً از تست رایگان استفاده کرده‌اید."}
     email = f"trial_{telegram_id}_{secrets.token_hex(3)}"
-    result = create_xui_subscription(category, email, int(setting["duration_days"]), float(setting["volume_gb"]), telegram_id=telegram_id)
+    result = await create_xui_subscription(category, email, int(setting["duration_days"]), float(setting["volume_gb"]), telegram_id=telegram_id)
     subscription_url = result.get("subscription_url") or result.get("config")
     save_trial_claim(telegram_id, subscription_url)
     return {"success": True, "config": subscription_url, "subscription_url": subscription_url, "sub_id": result.get("sub_id"), "xui_email": email}
@@ -4160,7 +4396,7 @@ def _xui_order_context(order_id: int):
         SELECT orders.*, products.name AS product_name, products.duration_days,
                products.volume_gb, products.price, products.category_id,
                categories.inbound_ids, categories.panel_id,
-               xui_panels.base_url, xui_panels.api_token,
+               xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
                xui_panels.subscription_url AS panel_subscription_url,
                (SELECT subscription_template FROM xui_panel_settings
                 WHERE panel_id = xui_panels.id) AS subscription_template
@@ -6395,7 +6631,7 @@ async def receive_panel_token(message: Message, state: FSMContext):
         pass
     await message.answer("⏳ توکن دریافت شد؛ در حال تست اتصال و ثبت پنل...")
     try:
-        inbounds = await XUIClient({"base_url": data["panel_url"], "api_token": token}).list_inbounds()
+        inbounds = await panel_client({"base_url": data["panel_url"], "api_token": token}).list_inbounds()
     except XUIError as error:
         await message.answer(f"❌ تست اتصال پنل ناموفق بود: {error}")
         return
@@ -6446,7 +6682,7 @@ async def xui_category_panel_callback(callback: CallbackQuery, state: FSMContext
         await callback.answer("پنل پیدا نشد.", show_alert=True)
         return
     try:
-        inbounds = await XUIClient(panel).list_inbounds()
+        inbounds = await panel_client(panel).list_inbounds()
     except XUIError as error:
         await callback.answer(str(error), show_alert=True)
         return
@@ -6540,12 +6776,12 @@ async def xui_panel_view_callback(callback: CallbackQuery):
         await callback.answer("پنل پیدا نشد.", show_alert=True)
         return
     try:
-        server_status = await XUIClient(panel).get_server_status()
+        server_status = await panel_client(panel).get_server_status()
         status_text = "✅ <b>وضعیت اتصال: آنلاین</b>\n" + format_server_status(server_status)
     except XUIError as error:
         status_text = f"❌ <b>وضعیت اتصال: آفلاین/خطادار</b>\n{html.escape(str(error))}"
     try:
-        inbounds = await XUIClient(panel).list_inbounds()
+        inbounds = await panel_client(panel).list_inbounds()
         inbound_text = "\n".join(f"• {row['id']} — {row['remark']} ({row['protocol']}:{row['port']})" for row in inbounds)
         text = f"🌐 <b>{html.escape(panel['name'])}</b>\n\n{status_text}\n\n📡 Inboundها:\n{inbound_text or '—'}"
     except XUIError as error:
@@ -7656,7 +7892,7 @@ async def free_trial_handler(
         return
 
     try:
-        result = claim_trial(message.from_user.id)
+        result = await claim_trial(message.from_user.id)
 
     except Exception as error:
         print(
@@ -8012,7 +8248,7 @@ async def approve_order_callback(
         """
         SELECT orders.*, products.name AS product_name, products.category_id,
                products.price, products.duration_days, products.volume_gb,
-               xui_panels.base_url, xui_panels.api_token,
+               xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
                xui_panels.subscription_url, categories.inbound_ids
         FROM orders JOIN products ON products.id = orders.product_id
         LEFT JOIN categories ON categories.id = products.category_id
@@ -8225,7 +8461,7 @@ async def subscription_traffic_callback(callback: CallbackQuery):
     order = connection.execute(
         """
         SELECT orders.*, products.name AS product_name, products.category_id,
-               xui_panels.base_url, xui_panels.api_token,
+               xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
                xui_panels.subscription_url
         FROM orders JOIN products ON products.id = orders.product_id
         LEFT JOIN categories ON categories.id = products.category_id
@@ -8242,7 +8478,7 @@ async def subscription_traffic_callback(callback: CallbackQuery):
         await callback.answer("برای این اشتراک اطلاعات مصرف پنل در دسترس نیست.", show_alert=True)
         return
     try:
-        traffic = await XUIClient(order).get_traffic(order["xui_email"])
+        traffic = await panel_client(order).get_traffic(order["xui_email"])
     except XUIError as error:
         await callback.answer(str(error), show_alert=True)
         return
@@ -9049,6 +9285,7 @@ async def main():
         await dp.start_polling(bot)
 
     finally:
+        await close_panel_clients()
         if web_server:
             web_server.should_exit = True
         if web_task:
