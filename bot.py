@@ -3980,6 +3980,18 @@ def _extract_subscription_data(context: dict, added: dict, client_data: dict | N
     return (str(sub_id) if sub_id else None, build_subscription_url(context, str(sub_id)) if sub_id else None)
 
 
+def panel_subscription_url(added, context: dict, sub_id) -> str | None:
+    """The customer's subscription link for a freshly created client.
+
+    PasarGuard returns the finished link with the user (subscription_url).
+    3x-ui returns a subId and the link is built from the panel's template.
+    """
+    user = added.get("obj") if isinstance(added, dict) and isinstance(added.get("obj"), dict) else added
+    if isinstance(user, dict) and user.get("subscription_url"):
+        return str(user["subscription_url"])
+    return build_subscription_url(context, sub_id) if sub_id else None
+
+
 async def provision_xui_subscription(context: dict, email: str, days: int, volume_gb: float, telegram_id: int):
     client = panel_client(context)
     inbound_ids = category_inbound_ids(context)
@@ -4004,26 +4016,46 @@ async def provision_xui_subscription(context: dict, email: str, days: int, volum
                 raise XUIError("برای این کاربر نام یکتای بیشتری در پنل پیدا نشد.") from error
     else:
         raise XUIError("ساخت کلاینت در پنل ناموفق بود.")
-    sub_id = parse_xui_sub_id(added)
-    if not sub_id:
-        try:
-            sub_id = await client.get_client_sub_id(email)
-        except XUIError:
-            pass
-    if not sub_id or str(sub_id) == str(requested_sub_id):
-        try:
-            verified_client = await client.get_client(email)
-            persisted_sub_id = parse_xui_sub_id({"success": True, "obj": verified_client})
-        except XUIError:
-            persisted_sub_id = None
-        if persisted_sub_id:
-            sub_id = persisted_sub_id
-    if not sub_id:
-        raise XUIError("پنل subId نساخت؛ لینک Subscription قابل ارسال نیست.")
-    subscription_url = build_subscription_url(context, sub_id)
-    if not subscription_url:
-        raise XUIError("لینک Subscription نمونهٔ پنل تنظیم نشده است.")
+    # From here on the client exists on the panel. Anything that fails must not
+    # leave it behind: the customer would get no link while the panel keeps a
+    # live user nobody in this bot knows about.
+    try:
+        sub_id = parse_xui_sub_id(added)
+        if not sub_id:
+            try:
+                sub_id = await client.get_client_sub_id(email)
+            except XUIError:
+                pass
+        if not sub_id or str(sub_id) == str(requested_sub_id):
+            try:
+                verified_client = await client.get_client(email)
+                persisted_sub_id = parse_xui_sub_id({"success": True, "obj": verified_client})
+            except XUIError:
+                persisted_sub_id = None
+                verified_client = None
+            if persisted_sub_id:
+                sub_id = persisted_sub_id
+            if isinstance(verified_client, dict) and verified_client.get("subscription_url") and isinstance(added, dict):
+                # PasarGuard: the read-back carries the link even if the add response did not.
+                added = {"success": True, "obj": {**(added.get("obj") if isinstance(added.get("obj"), dict) else {}), **verified_client}}
+        if not sub_id:
+            raise XUIError("پنل subId نساخت؛ لینک Subscription قابل ارسال نیست.")
+        subscription_url = panel_subscription_url(added, context, sub_id)
+        if not subscription_url:
+            raise XUIError("لینک Subscription نمونهٔ پنل تنظیم نشده است.")
+    except Exception:
+        await remove_orphan_client(client, email)
+        raise
     return {"links": [subscription_url], "sub_id": sub_id, "subscription_url": subscription_url, "email": email}
+
+
+async def remove_orphan_client(client, email: str) -> None:
+    """Best effort: delete a client that was created but could not be delivered."""
+    try:
+        await client.delete_client(email)
+        print(f"Removed panel client {email!r} after a failed provisioning step.", flush=True)
+    except Exception as cleanup_error:
+        print(f"Could not remove panel client {email!r} after a failed provisioning step: {cleanup_error}", flush=True)
 
 
 def save_trial_claim(telegram_id: int, config: str):
@@ -5142,6 +5174,30 @@ async def send_subscription_to_user(telegram_id: int, title: str, links: list[st
         parse_mode="HTML",
         reply_markup=get_main_keyboard(),
     )
+
+
+async def deliver_product_safely(result: dict) -> bool:
+    """Deliver a paid subscription; never let a Telegram delivery error escape.
+
+    By the time this runs the customer has paid and the panel user exists.
+    If the message cannot be sent (user blocked the bot, chat gone, network),
+    they must still be told where to find their subscription.
+    """
+    try:
+        await send_product_to_user(result)
+        return True
+    except Exception as error:
+        print(f"Could not deliver subscription for order of user {result.get('telegram_id')}: {type(error).__name__}: {error}", flush=True)
+        try:
+            await bot.send_message(
+                result["telegram_id"],
+                "✅ اشتراک شما ساخته شد، ولی نمایش لینک با خطا روبه‌رو شد.\n"
+                "از دکمه «📦 اشتراک‌های من» لینک اتصال را بگیر؛ اگر دیده نشد، یک‌بار ربات را باز کن.",
+                reply_markup=get_main_keyboard(),
+            )
+        except Exception as retry_error:
+            print(f"Could not reach user {result.get('telegram_id')} about their subscription: {retry_error}", flush=True)
+        return False
 
 
 async def send_product_to_user(result: dict):
@@ -7949,8 +8005,8 @@ async def pay_wallet_callback(
         if not result or not result.get("success"):
             await callback.answer((result or {}).get("message", "پرداخت انجام نشد."), show_alert=True)
             return
-        await send_product_to_user(result)
-        await callback.answer("✅ اشتراک ساخته و تحویل شد.")
+        delivered = await deliver_product_safely(result)
+        await callback.answer("✅ اشتراک ساخته و تحویل شد." if delivered else "✅ اشتراک ساخته شد؛ لینک را از «📦 اشتراک‌های من» بگیر.", show_alert=not delivered)
         return
 
     try:
