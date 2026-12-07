@@ -32,6 +32,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (
+    BotCommand,
     Message,
     CallbackQuery,
     KeyboardButton,
@@ -1099,6 +1100,17 @@ TUTORIAL_STRUCTURE = {
 def get_telegram_proxy() -> str | None:
     proxy = os.getenv("TELEGRAM_PROXY", "").strip()
     return proxy or None
+
+
+BOT_COMMANDS_PUBLIC = (("start", "شروع"), ("help", "راهنما"))
+
+
+async def set_bot_commands(bot_instance) -> None:
+    """Publish the command menu. Best effort: Telegram may be unreachable at start-up."""
+    try:
+        await bot_instance.set_my_commands([BotCommand(command=command, description=text) for command, text in BOT_COMMANDS_PUBLIC])
+    except Exception as error:
+        print("Could not publish the command menu:", error)
 
 
 async def delete_webhook_with_retry(bot_instance, attempts: int = 3, base_delay: float = 2.0) -> bool:
@@ -5587,19 +5599,36 @@ async def start_handler(
         )
         return
 
-    if is_admin(message.from_user.id):
-        # Admins land in the management panel directly instead of the shop menu.
-        await message.answer("🛠 پنل مدیریت Lite", reply_markup=admin_keyboard)
-        return
-    await message.answer(
-        "👋 سلام به <b>Lite</b> خوش آمدی.\n\n"
+    # Everyone sees the shop, including admins: they need to see what customers see.
+    text = (
+        "👋 به <b>Lite</b> خوش آمدی.\n\n"
         "اشتراک VPN رو در چند ثانیه بگیر:\n"
         "۱. روی «🛒 خرید اشتراک» بزن\n"
         "۲. روش پرداخت رو انتخاب کن\n"
-        "۳. لینک اتصال همون‌جا برات ارسال می‌شه",
-        reply_markup=get_main_keyboard(),
-        parse_mode="HTML",
+        "۳. لینک اتصال همون‌جا برات ارسال می‌شه"
     )
+    if is_admin(message.from_user.id):
+        text += "\n\n🛠 پنل مدیریت: /admin"
+    await message.answer(text, reply_markup=get_main_keyboard(), parse_mode="HTML")
+
+
+@dp.message(Command("help"))
+async def help_handler(message: Message, state: FSMContext):
+    await state.clear()
+    save_user(message.from_user)
+    text = (
+        "ℹ️ <b>راهنمای Lite</b>\n\n"
+        "🛒 <b>خرید اشتراک</b> — انتخاب محصول و پرداخت کارت‌به‌کارت یا با کیف پول\n"
+        "📦 <b>اشتراک‌های من</b> — لینک اتصال و مصرف باقی‌مانده\n"
+        "🎁 <b>تست رایگان</b> — یک‌بار برای هر کاربر\n"
+        "👤 <b>حساب کاربری</b> — موجودی و شارژ کیف پول\n"
+        "📚 <b>آموزش اتصال</b> — نصب برنامه و وصل‌شدن"
+    )
+    if SUPPORT_USERNAME:
+        text += f"\n🆘 <b>پشتیبانی</b> — {html.escape(SUPPORT_USERNAME)}"
+    if is_admin(message.from_user.id):
+        text += "\n\n🛠 مدیریت: /admin"
+    await message.answer(text, reply_markup=get_main_keyboard(), parse_mode="HTML")
 
 
 # =========================================================
@@ -9359,6 +9388,7 @@ async def main():
     try:
         # اجرای محلی با polling با webhook هم‌زمان نمی‌شود.
         # webhook قبلی را پاک می‌کنیم و پیام‌های معوقه را نگه می‌داریم.
+        await set_bot_commands(bot)
         webhook_ready = await delete_webhook_with_retry(bot, attempts=3, base_delay=2)
         if webhook_ready:
             print("Telegram webhook cleared.")
