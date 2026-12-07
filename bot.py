@@ -1,6 +1,7 @@
 import os
 import html
 import asyncio
+from contextlib import asynccontextmanager
 import sqlite3
 import json
 import time
@@ -58,7 +59,13 @@ _persist_dir = Path(os.getenv("DATABASE_FILE", str(BASE_DIR / "bot.db"))).parent
 ENV_FILE = (_persist_dir / ".env") if os.getenv("DATABASE_FILE") else (BASE_DIR / ".env")
 load_dotenv(ENV_FILE)
 
-app = FastAPI(title="Lite Admin")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    init_database()
+    yield
+
+
+app = FastAPI(title="Lite Admin", lifespan=_lifespan)
 
 WEB_SESSION_COOKIE = "lite_web_session"
 WEB_SESSIONS = {}
@@ -1635,6 +1642,12 @@ def panel_client(panel, transport=None):
     return XUIClient(panel, transport=transport) if transport is not None else XUIClient(panel)
 
 
+def _is_truthy_flag(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def pasarguard_username(value: str) -> str:
     """Fit a name to the panel rule: 3-128 chars of [a-zA-Z0-9-_@.]."""
     name = re.sub(r"[^A-Za-z0-9_@.\-]", "", value or "")[:128]
@@ -1668,7 +1681,7 @@ class PasarGuardClient:
         except httpx.HTTPError as error:
             raise XUIError("اتصال به پنل برقرار نشد.") from error
         if response.status_code >= 400:
-            raise XUIError(_pasarguard_error_message(response))
+            raise _pasarguard_error(response)
         if response.status_code == 204 or not response.content:
             return {}
         try:
@@ -1679,13 +1692,25 @@ class PasarGuardClient:
     # ---- discovery -------------------------------------------------------
 
     async def list_groups(self) -> list[dict]:
-        data = await self._request("GET", "groups")
+        """Groups this API key may use.
+
+        The simple list is tried first: it needs only groups.read_simple, which
+        restricted roles have, and it is already filtered to the role's
+        allowed groups. The full list needs groups.read and answers 403 for
+        such roles (seen on a real panel).
+        """
+        try:
+            data = await self._request("GET", "groups/simple")
+        except PanelError as error:
+            if error.status_code not in (404, 405):
+                raise
+            data = await self._request("GET", "groups")
         groups = data.get("groups") if isinstance(data, dict) else data
         return [group for group in groups or [] if isinstance(group, dict)]
 
     async def list_inbounds(self) -> list[dict]:
         """Groups, shaped like XUIClient.list_inbounds rows for the pickers."""
-        groups = [group for group in await self.list_groups() if not group.get("is_disabled")]
+        groups = [group for group in await self.list_groups() if not _is_truthy_flag(group.get("is_disabled"))]
         if not groups:
             raise XUIError("پنل هیچ گروه فعالی برنگرداند؛ در پنل PasarGuard یک گروه بساز.")
         return [{
@@ -1814,7 +1839,21 @@ def _subscription_token(url) -> str | None:
     return path.rsplit("/", 1)[-1] or None
 
 
-def _pasarguard_error_message(response: httpx.Response) -> str:
+class PanelError(XUIError):
+    """A panel error that keeps the HTTP status for callers that need it."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _pasarguard_error(response: httpx.Response) -> PanelError:
+    """Map an error response to a Persian message.
+
+    A 404 is only reported as a missing user when the panel says so. Starlette
+    answers a bare "Not Found" for unknown routes, so an older panel without
+    an endpoint must not produce "user not found".
+    """
     try:
         detail = response.json().get("detail")
     except ValueError:
@@ -1823,16 +1862,19 @@ def _pasarguard_error_message(response: httpx.Response) -> str:
         detail = "؛ ".join(f"{key}: {value}" for key, value in detail.items())
     if isinstance(detail, list):
         detail = "؛ ".join(str(item.get("msg", item)) if isinstance(item, dict) else str(item) for item in detail)
+    detail = str(detail) if detail else ""
     status = response.status_code
     if status == 401:
-        return "API Key یا نام کاربری پنل اشتباه است."
-    if status == 403:
-        return f"دسترسی این API Key کافی نیست ({detail})." if detail else "دسترسی این API Key کافی نیست."
-    if status == 404:
-        return "کاربر در پنل پیدا نشد."
-    if status == 409 and detail:
-        return f"پنل خطا داد: {detail}"
-    return f"پنل خطا داد: {detail}" if detail else f"پنل خطا داد (HTTP {status})."
+        message = "API Key یا نام کاربری پنل اشتباه است."
+    elif status == 403:
+        message = f"دسترسی این API Key کافی نیست ({detail})." if detail else "دسترسی این API Key کافی نیست."
+    elif status == 404 and detail.startswith("User not found"):
+        message = "کاربر در پنل پیدا نشد."
+    elif status == 404 and detail.startswith("Group not found"):
+        message = "گروه انتخاب‌شده در پنل پیدا نشد؛ گروه‌های دسته‌بندی را دوباره انتخاب کن."
+    else:
+        message = f"پنل خطا داد: {detail}" if detail else f"پنل خطا داد (HTTP {status})."
+    return PanelError(message, status)
 
 
 _extra_admin_ids_cache: set[int] = set()

@@ -55,7 +55,7 @@ def test_auth_header_is_x_api_key_not_bearer():
     _run(_client_with(handler).list_inbounds())
     assert seen["key"] == "pg_key_1234"
     assert seen["auth"] is None
-    assert seen["url"] == "https://pg.example/api/groups"
+    assert seen["url"] == "https://pg.example/api/groups/simple"
 
 
 def test_list_inbounds_returns_groups_in_the_shared_shape():
@@ -170,6 +170,10 @@ def test_delete_client_accepts_204_without_body():
     (401, "Could not validate credentials", "API Key یا نام کاربری پنل اشتباه است."),
     (403, "Permission denied: users.create", "Permission denied: users.create"),
     (404, "User not found", "کاربر در پنل پیدا نشد."),
+    (404, "Not Found", "Not Found"),
+    (404, "Group not found", "گروه انتخاب‌شده"),
+    (404, None, "HTTP 404"),
+    (422, {"group_ids": "you must select at least one group"}, "group_ids: you must select"),
     (409, "User already exists", "already exists"),
 ])
 def test_errors_are_mapped_to_persian_messages(status, detail, expected):
