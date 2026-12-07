@@ -2514,6 +2514,7 @@ def init_database():
 # =========================================================
 
 class AdminStates(StatesGroup):
+    waiting_panel_type = State()
     waiting_product_name = State()
     waiting_product_days = State()
     waiting_product_volume = State()
@@ -3027,7 +3028,8 @@ def xui_inbounds_keyboard(inbounds: list[dict], selected: list[int] | None = Non
     buttons = []
     for item in inbounds:
         icon = "✅" if item["id"] in selected else "⭕️"
-        label = f"{icon} {item['id']} | {item['remark']} | {item['protocol']}:{item['port']}"
+        detail = "" if item.get("protocol") == "group" else f" | {item['protocol']}:{item['port']}"
+        label = f"{icon} {item['remark']}{detail}"
         buttons.append([InlineKeyboardButton(text=label, callback_data=f"xui_inbound_toggle:{item['id']}")])
     buttons.append([InlineKeyboardButton(text="💾 ذخیره دسته‌بندی", callback_data="xui_category_save")])
     buttons.append([InlineKeyboardButton(text="❌ بستن", callback_data="close_message")])
@@ -6637,6 +6639,28 @@ async def xui_panel_add_callback(callback: CallbackQuery, state: FSMContext):
     if not is_super_admin(callback.from_user.id):
         await callback.answer("فقط سوپرادمین مجاز است.", show_alert=True)
         return
+    await state.set_state(AdminStates.waiting_panel_type)
+    await callback.message.answer(
+        "نوع پنل را انتخاب کن:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="3x-ui", callback_data="xui_panel_type:xui"),
+             InlineKeyboardButton(text="PasarGuard", callback_data="xui_panel_type:pasarguard")],
+            [InlineKeyboardButton(text="❌ لغو", callback_data="cancel_flow")],
+        ]),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("xui_panel_type:"))
+async def xui_panel_type_callback(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("فقط سوپرادمین مجاز است.", show_alert=True)
+        return
+    panel_type = callback.data.split(":", 1)[1]
+    if panel_type not in PANEL_TYPES:
+        await callback.answer("نوع پنل معتبر نیست.", show_alert=True)
+        return
+    await state.update_data(panel_type=panel_type)
     await state.set_state(AdminStates.waiting_panel_name)
     await callback.message.answer("نام پنل را ارسال کن:", reply_markup=cancel_keyboard)
     await callback.answer()
@@ -6662,6 +6686,11 @@ async def receive_panel_url(message: Message, state: FSMContext):
         await message.answer("آدرس باید با http:// یا https:// شروع شود.")
         return
     await state.update_data(panel_url=url)
+    if (await state.get_data()).get("panel_type") == "pasarguard":
+        # PasarGuard returns each user's own subscription link; there is no template to ask for.
+        await state.set_state(AdminStates.waiting_panel_token)
+        await message.answer("API Key پنل را ارسال کن (با pg_key_ شروع می‌شود). این پیام بعد از دریافت حذف می‌شود.", reply_markup=cancel_keyboard)
+        return
     await state.set_state(AdminStates.waiting_panel_subscription_url)
     await message.answer(
         "لینک Subscription نمونه همین پنل را ارسال کن تا برای هر کاربر لینک اشتراک ساخته شود.\n"
@@ -6701,13 +6730,15 @@ async def receive_panel_token(message: Message, state: FSMContext):
         pass
     await message.answer("⏳ توکن دریافت شد؛ در حال تست اتصال و ثبت پنل...")
     try:
-        inbounds = await panel_client({"base_url": data["panel_url"], "api_token": token}).list_inbounds()
+        # The type must travel with the credentials: without it the factory builds the
+        # 3x-ui client, the pre-save connection test fails for PasarGuard, and nothing is saved.
+        inbounds = await panel_client({"base_url": data["panel_url"], "api_token": token, "panel_type": data.get("panel_type", "xui")}).list_inbounds()
     except XUIError as error:
         await message.answer(f"❌ تست اتصال پنل ناموفق بود: {error}")
         return
     panel_id = create_xui_panel(
         data["panel_name"], data["panel_url"], token,
-        data.get("panel_subscription_url"),
+        data.get("panel_subscription_url"), panel_type=data.get("panel_type", "xui"),
     )
     await state.clear()
     if panel_id is None:
@@ -6715,7 +6746,7 @@ async def receive_panel_token(message: Message, state: FSMContext):
         return
     await message.answer(
         "✅ پنل با موفقیت ثبت و تست شد.\n"
-        f"📋 تعداد inboundهای قابل استفاده: {len(inbounds)}",
+        + (f"📋 گروه‌های قابل استفاده: {len(inbounds)}" if data.get("panel_type") == "pasarguard" else f"📋 تعداد inboundهای قابل استفاده: {len(inbounds)}"),
         reply_markup=admin_keyboard,
     )
 
@@ -6758,7 +6789,8 @@ async def xui_category_panel_callback(callback: CallbackQuery, state: FSMContext
         return
     await state.update_data(category_panel_id=panel_id, category_inbounds=inbounds, selected_inbounds=[])
     await state.set_state(AdminStates.waiting_category_inbounds)
-    await callback.message.answer("یک یا چند inbound را انتخاب کن:", reply_markup=xui_inbounds_keyboard(inbounds))
+    what = "گروه" if panel_type_of(panel) == "pasarguard" else "inbound"
+    await callback.message.answer(f"یک یا چند {what} را انتخاب کن:", reply_markup=xui_inbounds_keyboard(inbounds))
     await callback.answer()
 
 
@@ -6792,6 +6824,16 @@ async def xui_category_save_callback(callback: CallbackQuery, state: FSMContext)
     await callback.answer()
 
 
+
+
+@dp.callback_query(F.data == "cancel_flow")
+async def cancel_flow_callback(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    try:
+        await callback.message.edit_text("لغو شد.")
+    except Exception:
+        pass
+    await callback.answer()
 
 
 @dp.callback_query(F.data == "noop")
