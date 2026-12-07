@@ -63,79 +63,93 @@ WEB_SESSION_COOKIE = "lite_web_session"
 WEB_SESSIONS = {}
 WEB_SESSION_TTL = 60 * 60 * 8
 
-WEB_ADMIN_CSS = r"""
-@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
-:root{--bg:#0a0d14;--bg-glow-a:#2947ff33;--bg-glow-b:#17d9c433;--glass:rgba(255,255,255,.045);--glass-strong:rgba(255,255,255,.075);--glass-border:rgba(255,255,255,.09);--glass-border-2:rgba(255,255,255,.14);--text:#eef1fb;--muted:#8992ad;--muted-2:#666f8c;--accent:#7c9eff;--accent-2:#3ddbc0;--accent-ink:#071022;--danger:#ff6b7b;--danger-ink:#2a0810;--warn:#ffb454;--radius-lg:20px;--radius-md:14px;--radius-sm:10px;--shadow-glass:0 20px 60px -20px rgba(0,0,0,.65);--blur:blur(22px);--font:'Vazirmatn',Tahoma,'Segoe UI',sans-serif}
-*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;min-height:100vh;font-family:var(--font);color:var(--text);background:radial-gradient(1100px 620px at 8% -8%,var(--bg-glow-a),transparent 55%),radial-gradient(900px 520px at 108% 12%,var(--bg-glow-b),transparent 50%),var(--bg);background-attachment:fixed;-webkit-font-smoothing:antialiased}
-::selection{background:var(--accent);color:var(--accent-ink)}a{color:inherit}button{font-family:inherit}
-::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:99px}::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.2)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+WEB_ADMIN_CSS = r""":root{--bg:#f6f7f9;--surface:#fff;--line:#e6e8ec;--line-2:#d5d9df;--text:#16181d;--muted:#667085;--muted-2:#98a2b3;--accent:#2563eb;--accent-soft:#eff4ff;--ok:#12805c;--ok-soft:#e8f6f0;--danger:#c4323f;--danger-soft:#fdecee;--warn:#b45309;--radius:10px;--font:'Vazirmatn',Tahoma,'Segoe UI',sans-serif}
+*{box-sizing:border-box}html{color-scheme:light}body{margin:0;min-height:100vh;font-family:var(--font);color:var(--text);background:var(--bg);font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent);color:#fff}a{color:var(--accent);text-decoration:none}button{font-family:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .shell{display:flex;min-height:100vh}
-.side{width:272px;flex-shrink:0;padding:24px 16px;position:sticky;top:0;height:100vh;border-left:1px solid var(--glass-border);background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.015));backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);display:flex;flex-direction:column;z-index:20}
-.brand{display:flex;align-items:center;gap:10px;padding:6px 10px 26px;font-size:19px;font-weight:800;letter-spacing:.2px}
-.brand .mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(145deg,var(--accent),var(--accent-2));color:var(--accent-ink);font-size:16px;font-weight:800;box-shadow:0 8px 20px -6px rgba(124,158,255,.6)}
-.brand span{color:var(--muted);font-weight:600;font-size:12px;display:block;margin-top:1px}
-.nav-label{color:var(--muted-2);font-size:11px;font-weight:600;margin:18px 12px 8px;letter-spacing:.3px}
-nav.main-nav{display:flex;flex-direction:column;gap:3px}
-nav.main-nav a{display:flex;align-items:center;gap:12px;padding:11px 13px;border-radius:var(--radius-sm);color:var(--muted);text-decoration:none;font-size:14px;font-weight:500;transition:background .15s ease,color .15s ease,transform .15s ease;position:relative}
-nav.main-nav a .ic{width:18px;text-align:center;font-size:15px;opacity:.85}
-nav.main-nav a:hover{background:var(--glass-strong);color:var(--text)}
-nav.main-nav a.active{background:linear-gradient(90deg,rgba(124,158,255,.16),rgba(61,219,192,.08));color:var(--text);box-shadow:inset 3px 0 0 var(--accent)}
-nav.main-nav a.logout{color:var(--danger);margin-top:14px}nav.main-nav a.logout:hover{background:rgba(255,107,123,.1)}
-.side-foot{margin-top:auto;padding:14px 10px 4px;font-size:11px;color:var(--muted-2)}
+.side{width:232px;flex-shrink:0;padding:20px 12px;position:sticky;top:0;height:100vh;border-left:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;z-index:20}
+.brand{display:flex;align-items:center;gap:10px;padding:6px 10px 20px;font-size:17px;font-weight:700}
+.brand .mark{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--text);color:#fff;font-size:14px;font-weight:700}
+.brand span{color:var(--muted);font-weight:400;font-size:12px;display:block}
+.nav-label{color:var(--muted-2);font-size:11px;font-weight:600;margin:10px 12px 6px}
+nav.main-nav{display:flex;flex-direction:column;gap:2px}
+nav.main-nav a{display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:8px;color:var(--muted);font-size:13.5px;font-weight:500;transition:background .12s,color .12s}
+nav.main-nav a .ic{width:18px;text-align:center;font-size:14px;opacity:.8}
+nav.main-nav a:hover{background:var(--bg);color:var(--text)}
+nav.main-nav a.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+nav.main-nav a.logout{color:var(--danger);margin-top:12px}nav.main-nav a.logout:hover{background:var(--danger-soft)}
+.side-foot{margin-top:auto;padding:12px 10px 2px;font-size:11px;color:var(--muted-2)}
 .mobile-bar{display:none}
-.main{flex:1;min-width:0;padding:30px 34px 60px;max-width:1500px}
-.top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:26px;flex-wrap:wrap}
-.top h1{margin:0;font-size:25px;font-weight:800;letter-spacing:-.2px}.top .crumb{font-size:12.5px;color:var(--muted-2);margin-top:4px}
-.user-chip{display:flex;align-items:center;gap:10px;padding:8px 14px 8px 8px;border-radius:99px;background:var(--glass);border:1px solid var(--glass-border);font-size:12.5px;color:var(--muted)}
-.user-chip .dot{width:8px;height:8px;border-radius:50%;background:var(--accent-2);box-shadow:0 0 0 4px rgba(61,219,192,.15)}
-.user-chip .avatar{width:26px;height:26px;border-radius:50%;background:linear-gradient(145deg,var(--accent),var(--accent-2));display:grid;place-items:center;font-size:12px;color:var(--accent-ink);font-weight:800}
-.flash{display:flex;align-items:center;gap:10px;background:rgba(61,219,192,.1);border:1px solid rgba(61,219,192,.28);color:#bdf5ea;padding:13px 16px;border-radius:var(--radius-sm);margin-bottom:18px;font-size:13.5px}
-.flash:before{content:"✓";font-weight:800}.flash.err{background:rgba(255,107,123,.1);border-color:rgba(255,107,123,.3);color:#ffd6db}.flash.err:before{content:"!"}
-.card{background:var(--glass);border:1px solid var(--glass-border);border-radius:var(--radius-lg);padding:22px 22px 24px;margin-bottom:18px;backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);box-shadow:var(--shadow-glass)}
-.card h2{margin:0 0 6px;font-size:17px;font-weight:700}.card .muted{margin:0 0 16px}.muted{color:var(--muted);font-size:13px;line-height:1.8}
-.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:20px}
-.stat{position:relative;overflow:hidden;background:var(--glass);border:1px solid var(--glass-border);border-radius:var(--radius-md);padding:18px 19px;backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur)}
-.stat .ic{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;background:rgba(124,158,255,.14);color:var(--accent);font-size:15px;margin-bottom:14px}
-.stat small{color:var(--muted);font-size:12px}.stat b{display:block;margin-top:8px;font-size:26px;font-weight:800}
-.quick{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
-.quick a{display:flex;align-items:center;gap:10px;padding:15px 16px;border-radius:var(--radius-md);text-decoration:none;color:var(--text);background:var(--glass);border:1px solid var(--glass-border);font-size:13.5px;font-weight:600;transition:border-color .15s ease,transform .15s ease,background .15s ease}
-.quick a:hover{border-color:var(--glass-border-2);background:var(--glass-strong);transform:translateY(-1px)}
-.table-wrap{overflow:auto;border:1px solid var(--glass-border);border-radius:var(--radius-md)}
-table{width:100%;border-collapse:collapse;min-width:680px}th,td{text-align:right;padding:13px 14px;font-size:13px;border-bottom:1px solid rgba(255,255,255,.06)}
-tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:600;font-size:12px;background:rgba(255,255,255,.03);position:sticky;top:0}
-tbody tr{transition:background .12s ease}tbody tr:hover{background:rgba(255,255,255,.03)}
-.badge{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:99px;font-size:11.5px;font-weight:600;background:rgba(61,219,192,.14);color:#8ff2e0}
-.badge:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.off{background:rgba(255,107,123,.12);color:#ffb3bd}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:0;border-radius:var(--radius-sm);padding:10px 17px;min-height:42px;background:linear-gradient(135deg,var(--accent),#6f8dff);color:var(--accent-ink);font-weight:700;font-size:13.5px;text-decoration:none;cursor:pointer;transition:filter .15s ease,transform .15s ease,box-shadow .15s ease;box-shadow:0 10px 24px -10px rgba(124,158,255,.55)}
-.btn:hover{filter:brightness(1.07);transform:translateY(-1px)}.btn:active{transform:translateY(0)}
-.btn.secondary{background:var(--glass-strong);color:var(--text);box-shadow:none;border:1px solid var(--glass-border-2)}.btn.secondary:hover{background:rgba(255,255,255,.11)}
-.btn.danger{background:linear-gradient(135deg,var(--danger),#ff8a95);color:var(--danger-ink);box-shadow:0 10px 24px -10px rgba(255,107,123,.5)}
-.btn.ghost{background:transparent;color:var(--muted);box-shadow:none;border:1px dashed var(--glass-border-2)}.btn.block{width:100%}.btn[disabled]{opacity:.5;cursor:not-allowed;transform:none}
-.actions{display:flex;gap:9px;flex-wrap:wrap}
-form.form-grid{display:grid;gap:15px;max-width:640px}
-label{display:block;font-size:12.5px;color:var(--muted);font-weight:600;margin-bottom:7px}.field{display:flex;flex-direction:column}
-input,select,textarea{width:100%;background:rgba(255,255,255,.035);color:var(--text);border:1px solid var(--glass-border-2);padding:12px 13px;border-radius:var(--radius-sm);font-size:13.5px;font-family:inherit;outline:none;transition:border-color .15s ease,box-shadow .15s ease,background .15s ease}
-input::placeholder{color:var(--muted-2)}input:focus,select:focus,textarea:focus{border-color:var(--accent);background:rgba(124,158,255,.06);box-shadow:0 0 0 3px rgba(124,158,255,.16)}select{cursor:pointer}
-.hint{font-size:11.5px;color:var(--muted-2);margin-top:6px}.form-actions{display:flex;gap:10px;margin-top:4px}
-.empty{color:var(--muted);padding:34px 10px;text-align:center;font-size:13.5px;display:flex;flex-direction:column;align-items:center;gap:8px}.empty .ic{font-size:26px;opacity:.6}
-pre{background:rgba(0,0,0,.28);border:1px solid var(--glass-border);padding:16px;border-radius:var(--radius-sm);line-height:2;color:#c4d0ee;overflow:auto;font-size:12.5px}
-.layout-list{display:flex;flex-direction:column;gap:12px;margin-bottom:16px}.layout-row{display:flex;align-items:center;gap:8px;min-height:64px;padding:10px;border:1px dashed var(--glass-border-2);border-radius:var(--radius-sm);background:rgba(255,255,255,.02);flex-wrap:wrap}.row-label{width:72px;color:var(--muted);font-size:11px;font-weight:700}.layout-btn{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 15px;border-radius:var(--radius-sm);background:var(--glass);border:1px solid var(--glass-border-2);color:var(--text);font-size:13.5px;font-weight:600;cursor:grab;user-select:none;transition:transform .18s ease,opacity .18s ease,border-color .15s ease}.layout-btn:active{cursor:grabbing}.layout-btn.dragging{opacity:.45}.layout-btn span.handle{color:var(--muted-2);font-size:15px}
-.modal-overlay{position:fixed;inset:0;background:rgba(6,8,14,.6);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:none;align-items:center;justify-content:center;z-index:100;opacity:0;transition:opacity .18s ease}
+.main{flex:1;min-width:0;padding:26px 30px 50px;max-width:1280px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:20px;flex-wrap:wrap}
+.top h1{margin:0;font-size:20px;font-weight:700}.top .crumb{font-size:12px;color:var(--muted-2);margin-top:2px}
+.user-chip{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:99px;background:var(--surface);border:1px solid var(--line);font-size:12px;color:var(--muted)}
+.user-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.user-chip .avatar{width:24px;height:24px;border-radius:50%;background:var(--text);display:grid;place-items:center;font-size:11px;color:#fff;font-weight:700}
+.flash{display:flex;align-items:center;gap:9px;background:var(--ok-soft);border:1px solid #bfe5d6;color:var(--ok);padding:11px 14px;border-radius:var(--radius);margin-bottom:16px;font-size:13px}
+.flash:before{content:"✓";font-weight:700}.flash.err{background:var(--danger-soft);border-color:#f5c2c8;color:var(--danger)}.flash.err:before{content:"!"}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px 22px;margin-bottom:16px}
+.card h2{margin:0 0 6px;font-size:15px;font-weight:700}.card .muted{margin:0 0 14px}.muted{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+.stat .ic{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;background:var(--accent-soft);font-size:13px;margin-bottom:10px}
+.stat small{color:var(--muted);font-size:12px}.stat b{display:block;margin-top:4px;font-size:24px;font-weight:700}
+.quick{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.quick a{display:flex;align-items:center;gap:10px;padding:13px 15px;border-radius:var(--radius);color:var(--text);background:var(--surface);border:1px solid var(--line);font-size:13px;font-weight:600;transition:border-color .12s,background .12s}
+.quick a:hover{border-color:var(--line-2);background:var(--bg)}
+.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
+table{width:100%;border-collapse:collapse;min-width:640px}th,td{text-align:right;padding:10px 14px;font-size:13px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:600;font-size:12px;background:var(--bg);white-space:nowrap}
+tbody tr:hover{background:#fafbfc}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:600;background:var(--ok-soft);color:var(--ok);white-space:nowrap}
+.badge:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.off{background:var(--danger-soft);color:var(--danger)}.badge.info{background:var(--accent-soft);color:var(--accent)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--accent);border-radius:8px;padding:8px 14px;min-height:36px;background:var(--accent);color:#fff;font-weight:600;font-size:13px;text-decoration:none;cursor:pointer;transition:filter .12s;white-space:nowrap}
+.btn:hover{filter:brightness(.94)}.btn:disabled,.btn[disabled]{opacity:.5;cursor:not-allowed}
+.btn.secondary{background:var(--surface);color:var(--text);border-color:var(--line-2)}.btn.secondary:hover{background:var(--bg);filter:none}
+.btn.danger,.btn.btn-danger{background:var(--surface);color:var(--danger);border-color:#f0c2c8}.btn.danger:hover,.btn.btn-danger:hover{background:var(--danger-soft);filter:none}
+.btn.ghost{background:transparent;color:var(--muted);border:1px dashed var(--line-2)}.btn.block{width:100%}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+form.form-grid{display:grid;gap:14px;max-width:560px}
+label{display:block;font-size:12.5px;color:var(--muted);font-weight:600;margin-bottom:6px}.field{display:flex;flex-direction:column}
+input,select,textarea{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--line-2);padding:9px 12px;border-radius:8px;font-size:13.5px;font-family:inherit;outline:none;transition:border-color .12s,box-shadow .12s}
+input::placeholder{color:var(--muted-2)}input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}select{cursor:pointer}
+.hint{font-size:11.5px;color:var(--muted-2);margin-top:5px}.form-actions{display:flex;gap:8px;margin-top:4px}
+.empty{color:var(--muted);padding:30px 10px;text-align:center;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:6px}.empty .ic{font-size:24px;opacity:.5}
+pre{background:var(--bg);border:1px solid var(--line);padding:14px;border-radius:8px;line-height:1.9;overflow:auto;font-size:12.5px}
+code{font-size:12.5px;background:var(--bg);padding:2px 6px;border-radius:5px}
+.note{margin-top:12px;color:var(--muted);font-size:12.5px}
+.layout-list{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}.layout-row{display:flex;align-items:center;gap:8px;min-height:58px;padding:8px;border:1px dashed var(--line-2);border-radius:8px;flex-wrap:wrap}.row-label{width:64px;color:var(--muted);font-size:11px;font-weight:700}
+.layout-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface);cursor:grab;font-size:13px}.layout-btn .handle{color:var(--muted-2)}.layout-btn.dragging{opacity:.5}
+.modal-overlay{position:fixed;inset:0;background:rgba(22,24,29,.45);display:none;align-items:center;justify-content:center;z-index:100;opacity:0;transition:opacity .15s}
 .modal-overlay.show{display:flex;opacity:1}
-.modal{width:min(380px,92vw);background:linear-gradient(160deg,rgba(20,24,36,.96),rgba(14,17,26,.96));border:1px solid var(--glass-border-2);border-radius:var(--radius-lg);padding:24px;box-shadow:0 30px 80px -20px rgba(0,0,0,.7);transform:translateY(10px) scale(.98);transition:transform .18s ease}
-.modal-overlay.show .modal{transform:translateY(0) scale(1)}
-.modal .m-ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:rgba(255,107,123,.14);color:var(--danger);font-size:19px;margin-bottom:14px}
-.modal h3{margin:0 0 8px;font-size:16px}.modal p{margin:0 0 20px;font-size:13px;color:var(--muted);line-height:1.8}
-.modal .m-actions{display:flex;gap:10px}.modal .m-actions .btn{flex:1}
-.toast-stack{position:fixed;bottom:22px;left:22px;z-index:200;display:flex;flex-direction:column;gap:10px;max-width:340px}
-.toast{display:flex;align-items:flex-start;gap:10px;padding:13px 15px;border-radius:var(--radius-sm);background:linear-gradient(160deg,rgba(24,28,40,.96),rgba(16,19,28,.96));border:1px solid var(--glass-border-2);box-shadow:0 18px 46px -14px rgba(0,0,0,.6);font-size:13px;color:var(--text);transform:translateX(-120%);opacity:0;transition:transform .28s cubic-bezier(.2,.9,.3,1.2),opacity .2s ease}
-.toast.show{transform:translateX(0);opacity:1}.toast .t-ic{font-size:15px;margin-top:1px}.toast.success .t-ic{color:var(--accent-2)}.toast.error .t-ic{color:var(--danger)}
-.toast .t-close{margin-right:auto;cursor:pointer;color:var(--muted-2);background:none;border:0;font-size:14px}
+.modal{width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:22px;box-shadow:0 20px 50px -20px rgba(0,0,0,.35);transform:translateY(8px);transition:transform .15s}
+.modal-overlay.show .modal{transform:none}
+.modal .m-ic{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:var(--danger-soft);color:var(--danger);font-size:17px;margin-bottom:12px}
+.modal h3{margin:0 0 6px;font-size:15px}.modal p{margin:0 0 18px;font-size:13px;color:var(--muted)}
+.modal .m-actions{display:flex;gap:8px}.modal .m-actions .btn{flex:1}
+.toast-stack{position:fixed;bottom:20px;left:20px;z-index:200;display:flex;flex-direction:column;gap:8px;max-width:320px}
+.toast{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border-radius:8px;background:var(--text);color:#fff;box-shadow:0 12px 30px -12px rgba(0,0,0,.4);font-size:13px;transform:translateX(-110%);opacity:0;transition:transform .22s,opacity .2s}
+.toast.show{transform:none;opacity:1}.toast .t-ic{font-weight:700}.toast.success .t-ic{color:#6ee7b7}.toast.error .t-ic{color:#fca5a5}
+.toast .t-close{margin-right:auto;cursor:pointer;color:#9ca3af;background:none;border:0;font-size:13px}
+.err-box{margin-top:12px;background:var(--danger-soft);border:1px solid #f5c2c8;color:var(--danger);padding:10px 14px;border-radius:8px;font-size:12.5px}
+.toplink{font-size:13px}
+.upload-box{margin:0 0 16px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
+.upload-box input[type=file]{width:auto;display:inline-block;margin:8px 0 0;max-width:100%}
+.side-scrim{display:none}
 @media(max-width:1080px){.grid{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:900px){.side{width:230px;padding:20px 12px}.main{padding:24px}}
-@media(max-width:720px){.mobile-bar{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;position:sticky;top:0;z-index:30;background:rgba(10,13,20,.85);backdrop-filter:var(--blur);border-bottom:1px solid var(--glass-border)}.mobile-bar .brand{padding:0;font-size:16px}.mobile-bar .mark{width:28px;height:28px;font-size:13px}.burger{width:38px;height:38px;border-radius:10px;border:1px solid var(--glass-border-2);background:var(--glass);color:var(--text);font-size:16px;cursor:pointer}.shell{display:block}.side{position:fixed;inset:0 20% 0 0;height:100vh;width:auto;transform:translateX(105%);transition:transform .22s ease;border-left:1px solid var(--glass-border-2)}.side.open{transform:translateX(0)}.side-scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:19}.side-scrim.show{display:block}.main{padding:18px}.grid{grid-template-columns:1fr 1fr}.quick{grid-template-columns:1fr}.top{display:block}.user-chip{display:none}form.form-grid{max-width:100%}.toast-stack{left:12px;right:12px;bottom:14px;max-width:none}}
-@media(prefers-reduced-motion:reduce){*{animation-duration:.001ms !important;transition-duration:.001ms !important}}
+@media(max-width:900px){.main{padding:22px}}
+@media(max-width:720px){.shell{flex-direction:column}.side{position:fixed;right:0;top:0;width:260px;height:100vh;transform:translateX(100%);transition:transform .2s;border-left:1px solid var(--line)}.side.open{transform:none}.side-scrim{display:block;position:fixed;inset:0;background:rgba(22,24,29,.4);z-index:15;opacity:0;pointer-events:none;transition:opacity .2s}.side-scrim.show{opacity:1;pointer-events:auto}.mobile-bar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;position:sticky;top:0;z-index:10;background:var(--surface);border-bottom:1px solid var(--line)}.mobile-bar .brand{padding:0;font-size:15px}.mobile-bar .mark{width:26px;height:26px;font-size:12px}.burger{width:36px;height:36px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);cursor:pointer;font-size:16px}.main{padding:18px 16px 40px}.quick{grid-template-columns:1fr}.top h1{font-size:18px}}
+@media(max-width:520px){.grid{grid-template-columns:1fr}.form-actions{flex-direction:column}.form-actions .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.001ms!important;transition-duration:.001ms!important}}
+.login-box{width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px 26px}
+.login-box h2{margin:0 0 6px;font-size:17px}.login-box p{margin:0 0 18px;color:var(--muted);font-size:13px}
+.login-box .mark{margin-bottom:16px}
+.login-box label{margin-bottom:6px}
+.login-box button{width:100%;margin-top:12px;border:0;border-radius:8px;padding:10px;min-height:40px;background:var(--accent);color:#fff;font-weight:600;font-size:13.5px;cursor:pointer}
+.login-box button:hover{filter:brightness(.94)}
+.login-box button#toggle-login-password{margin-top:8px;background:transparent;color:var(--muted);border:1px solid var(--line-2)}
+body.login{display:grid;place-items:center}
 """
 
 WEB_ADMIN_JS = r"""
@@ -172,7 +186,7 @@ WEB_ADMIN_HTML = ("""
 </body></html>
 """).replace("__CSS__", WEB_ADMIN_CSS).replace("__JS__", WEB_ADMIN_JS)
 
-WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "کنترل Bot و تنظیمات", "⚙️"), ("backups", "بک‌آپ دیتابیس", "💾"), ("panels", "زیرساخت پنل‌ها", "🌐"), ("products", "ساخت و مدیریت Config", "🛍"), ("home", "جایگذاری دکمه‌های Bot", "🧩"), ("users", "کاربران", "👥")]
+WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
 
 def web_render(section, title, body, request, flash=None):
     return HTMLResponse(Template(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash")))
@@ -585,13 +599,13 @@ async def web_admin(request: Request):
         title="کنترل Bot و تنظیمات"
     elif section=="panels":
         rows=connection.execute("select id,name,base_url,active,subscription_url,api_token from xui_panels order by id desc").fetchall()
-        body=Template("""<div class='card'><h2>مدیریت پنل‌های 3x-ui</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table }}" + "</div>").render(table=Template("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌های 3x-ui"
+        body=Template("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table }}" + "</div>").render(table=Template("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
     elif section=="products":
         rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
-        body=Template("""<div class='card'><h2>ساخت و مدیریت Config</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
+        body=Template("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
     elif section=="public-products":
         rows=connection.execute("select products.*, categories.name as category_name from products join categories on categories.id=products.category_id join xui_panels on xui_panels.id=categories.panel_id where products.active=1 and categories.active=1 and xui_panels.active=1 order by products.id desc").fetchall()
-        body=Template("""<div class='card'><h2>محصولات قابل نمایش برای کاربر</h2><p class='muted'>فقط محصولاتی که کاربر می‌تواند ببیند و بخرد؛ همه از پنل 3x-ui ساخته می‌شوند.</p><div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>مدل پنل</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name']}}</td></tr>{% else %}<tr><td colspan='5'>محصول فعالی برای فروش وجود ندارد.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows); title="محصولات قابل نمایش برای کاربر"
+        body=Template("""<div class='card'><h2>محصولات قابل نمایش برای کاربر</h2><p class='muted'>فقط محصولاتی که کاربر می‌تواند ببیند و بخرد؛ همه از پنل‌های متصل ساخته می‌شوند.</p><div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>مدل پنل</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name']}}</td></tr>{% else %}<tr><td colspan='5'>محصول فعالی برای فروش وجود ندارد.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows); title="محصولات قابل نمایش برای کاربر"
     elif section=="panel-status":
         rows=connection.execute("select id,name,base_url,active,subscription_url,api_token from xui_panels order by id desc").fetchall()
         status_rows=[]
@@ -608,8 +622,8 @@ async def web_admin(request: Request):
     elif section=="home":
         layout=get_home_layout()
         rows=home_layout_rows(layout)
-        body=Template("""<div class='card'><h2>جایگذاری دقیق دکمه‌های Bot</h2><p class='muted'>هر ردیف را جداگانه می‌بینی. دکمه‌ها را بکش و دقیقاً در جای دلخواه همان ردیف یا بین ردیف‌ها رها کن.</p><form method='post' action='/admin/home-layout' onsubmit="document.getElementById('rows').value=[...document.querySelectorAll('.layout-row')].map(function(row){return [...row.querySelectorAll('.layout-btn')].map(function(x){return x.dataset.key}).join(',')}).filter(Boolean).join('|')"><div id='layout' class='layout-list'>{% for row in rows %}<div class='layout-row' data-row><div class='row-label'>ردیف {{loop.index}}</div>{% for key in row %}<button type='button' class='layout-btn' draggable='true' data-key='{{key}}'>{{labels[key]}} <span class='handle'>↕</span></button>{% endfor %}</div>{% endfor %}</div><input type='hidden' id='rows' name='rows'><div class='field' style='max-width:220px'><label>تعداد ستون پیش‌فرض</label><select name='columns'><option value='1' {% if columns==1 %}selected{% endif %}>۱</option><option value='2' {% if columns==2 %}selected{% endif %}>۲</option><option value='3' {% if columns==3 %}selected{% endif %}>۳</option></select></div><div class='form-actions' style='margin-top:14px'><button class='btn'>ذخیره جایگذاری</button></div></form></div>""").render(rows=rows, labels=HOME_BUTTONS, columns=layout['columns']); title="جایگذاری دکمه‌های Bot"
-    else: body=Template("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 مدیریت پنل‌های 3x-ui</a><a href='/admin?section=products'>🛍 مدیریت محصولات پنلی</a><a href='/admin?section=users'>👥 مدیریت کاربران</a></div></div><div class='card'><h2>وضعیت سامانه</h2><p class='muted'>همه محصولات جدید فقط از پنل 3x-ui ساخته و تحویل می‌شوند. موجودی دستی از مسیر فروش حذف شده است.</p></div>""").render(stats=stats); title="نمای کلی"
+        body=Template("""<div class='card'><h2>چیدمان دکمه‌های ربات</h2><p class='muted'>هر ردیف را جداگانه می‌بینی. دکمه‌ها را بکش و دقیقاً در جای دلخواه همان ردیف یا بین ردیف‌ها رها کن.</p><form method='post' action='/admin/home-layout' onsubmit="document.getElementById('rows').value=[...document.querySelectorAll('.layout-row')].map(function(row){return [...row.querySelectorAll('.layout-btn')].map(function(x){return x.dataset.key}).join(',')}).filter(Boolean).join('|')"><div id='layout' class='layout-list'>{% for row in rows %}<div class='layout-row' data-row><div class='row-label'>ردیف {{loop.index}}</div>{% for key in row %}<button type='button' class='layout-btn' draggable='true' data-key='{{key}}'>{{labels[key]}} <span class='handle'>↕</span></button>{% endfor %}</div>{% endfor %}</div><input type='hidden' id='rows' name='rows'><div class='field' style='max-width:220px'><label>تعداد ستون پیش‌فرض</label><select name='columns'><option value='1' {% if columns==1 %}selected{% endif %}>۱</option><option value='2' {% if columns==2 %}selected{% endif %}>۲</option><option value='3' {% if columns==3 %}selected{% endif %}>۳</option></select></div><div class='form-actions' style='margin-top:14px'><button class='btn'>ذخیره جایگذاری</button></div></form></div>""").render(rows=rows, labels=HOME_BUTTONS, columns=layout['columns']); title="جایگذاری دکمه‌های Bot"
+    else: body=Template("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 پنل‌ها</a><a href='/admin?section=products'>🛍 محصولات</a><a href='/admin?section=users'>👥 کاربران</a></div></div><div class='card'><h2>وضعیت</h2><p class='muted'>همه محصولات از پنل‌های متصل ساخته و به‌صورت خودکار تحویل می‌شوند..</p></div>""").render(stats=stats); title="نمای کلی"
     connection.close(); return web_render(section,title,body,request)
 
 @app.post("/admin/login")
@@ -624,7 +638,7 @@ async def web_login(request: Request):
 @app.get("/admin/panel/new", response_class=HTMLResponse)
 def web_panel_new(request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
-    return web_render("panels", "افزودن پنل", """<div class='card'><h2>افزودن پنل 3x-ui</h2><form method='post' class='form-grid'><div class='field'><label>نام پنل</label><input name='name' required placeholder='مثلاً پنل آلمان ۱'></div><div class='field'><label>آدرس پنل</label><input name='base_url' placeholder='https://panel.example' required></div><div class='field'><label>لینک Subscription نمونه</label><input name='subscription_url' required></div><div class='field'><label>API Token</label><input name='api_token' type='password' required></div><div class='form-actions'><button class='btn'>ذخیره پنل</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>""", request)
+    return web_render("panels", "افزودن پنل", """<div class='card'><h2>افزودن پنل</h2><form method='post' class='form-grid'><div class='field'><label>نام پنل</label><input name='name' required placeholder='مثلاً پنل آلمان ۱'></div><div class='field'><label>آدرس پنل</label><input name='base_url' placeholder='https://panel.example' required></div><div class='field'><label>لینک Subscription نمونه</label><input name='subscription_url' required></div><div class='field'><label>API Token</label><input name='api_token' type='password' required></div><div class='form-actions'><button class='btn'>ذخیره پنل</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>""", request)
 
 @app.post("/admin/panel/new")
 async def web_panel_create(request: Request):
@@ -1883,6 +1897,14 @@ def init_database():
     except sqlite3.OperationalError:
         pass
 
+    # نوع پنل مشخص می‌کند کدام کلاینت API استفاده شود. پنل‌های قدیمی
+    # همگی 3x-ui هستند؛ PasarGuard بعداً از وب‌پنل یا ربات اضافه می‌شود.
+    try:
+        connection.execute("ALTER TABLE xui_panels ADD COLUMN panel_type TEXT NOT NULL DEFAULT 'xui'")
+        connection.commit()
+    except sqlite3.OperationalError:
+        pass
+
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS xui_panel_settings (
@@ -2273,25 +2295,38 @@ main_keyboard = get_main_keyboard()
 admin_keyboard = ReplyKeyboardMarkup(
     keyboard=[
         [
-            KeyboardButton(text="🛍 مدیریت محصولات"),
-            KeyboardButton(text="👥 مدیریت کاربران"),
+            KeyboardButton(text="🌐 پنل‌ها"),
+            KeyboardButton(text="🛍 محصولات"),
         ],
         [
-            KeyboardButton(text="⚙️ تنظیم تست پنلی"),
+            KeyboardButton(text="👥 کاربران"),
+            KeyboardButton(text="🧪 تست رایگان"),
+        ],
+        [
             KeyboardButton(text="📢 پیام همگانی"),
+            KeyboardButton(text="⚙️ بیشتر"),
         ],
         [
-            KeyboardButton(text="🎬 مدیریت آموزش اتصال"),
-            KeyboardButton(text="💾 بک‌آپ دیتابیس"),
+            KeyboardButton(text="🔙 خروج"),
+        ],
+    ],
+    resize_keyboard=True,
+)
+
+
+# Secondary admin actions live one tap away so the main menu stays short.
+admin_more_keyboard = ReplyKeyboardMarkup(
+    keyboard=[
+        [
+            KeyboardButton(text="🎬 آموزش اتصال"),
+            KeyboardButton(text="💾 بک‌آپ"),
         ],
         [
-            KeyboardButton(text="🛡 مدیریت ادمین‌ها"),
+            KeyboardButton(text="🛡 ادمین‌ها"),
+            KeyboardButton(text="🧩 چیدمان دکمه‌ها"),
         ],
         [
-            KeyboardButton(text="🌐 مدیریت پنل‌های VPN"),
-        ],
-        [
-            KeyboardButton(text="🔙 خروج از پنل"),
+            KeyboardButton(text="🔙 پنل مدیریت"),
         ],
     ],
     resize_keyboard=True,
@@ -5244,10 +5279,18 @@ async def start_handler(
         )
         return
 
+    if is_admin(message.from_user.id):
+        # Admins land in the management panel directly instead of the shop menu.
+        await message.answer("🛠 پنل مدیریت Lite", reply_markup=admin_keyboard)
+        return
     await message.answer(
-        "سلام 👋\n"
-        "به ربات فروش اشتراک خوش آمدی.",
+        "👋 سلام به <b>Lite</b> خوش آمدی.\n\n"
+        "اشتراک VPN رو در چند ثانیه بگیر:\n"
+        "۱. روی «🛒 خرید اشتراک» بزن\n"
+        "۲. روش پرداخت رو انتخاب کن\n"
+        "۳. لینک اتصال همون‌جا برات ارسال می‌شه",
         reply_markup=get_main_keyboard(),
+        parse_mode="HTML",
     )
 
 
@@ -5269,12 +5312,12 @@ async def admin_handler(
     await state.clear()
 
     await message.answer(
-        "🛠 پنل مدیریت",
+        "🛠 پنل مدیریت Lite",
         reply_markup=admin_keyboard,
     )
 
 
-@dp.message(F.text == "🔙 خروج از پنل")
+@dp.message(F.text == "🔙 خروج")
 async def exit_admin_handler(
     message: Message,
     state: FSMContext,
@@ -5288,6 +5331,22 @@ async def exit_admin_handler(
         "از پنل مدیریت خارج شدی.",
         reply_markup=get_main_keyboard(),
     )
+
+
+@dp.message(F.text == "⚙️ بیشتر")
+async def admin_more_handler(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    await state.clear()
+    await message.answer("⚙️ ابزارهای بیشتر", reply_markup=admin_more_keyboard)
+
+
+@dp.message(F.text == "🔙 پنل مدیریت")
+async def admin_back_to_main_handler(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    await state.clear()
+    await message.answer("🛠 پنل مدیریت Lite", reply_markup=admin_keyboard)
 
 
 @dp.message(F.text == "❌ لغو")
@@ -5484,7 +5543,7 @@ async def admin_back_callback(callback: CallbackQuery):
     await callback.message.answer("پنل مدیریت:", reply_markup=admin_keyboard)
 
 
-@dp.message(F.text == "🛍 مدیریت محصولات")
+@dp.message(F.text == "🛍 محصولات")
 async def product_management_start(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
@@ -5857,7 +5916,7 @@ def save_trial_settings(category_id: int | None, duration_days: int = 1, volume_
     connection.close()
 
 
-@dp.message(F.text == "⚙️ تنظیم تست پنلی")
+@dp.message(F.text == "🧪 تست رایگان")
 async def trial_panel_settings_start(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
@@ -5989,7 +6048,7 @@ async def receive_trial_configs(
 # بک‌آپ دستی دیتابیس
 # =========================================================
 
-@dp.message(F.text == "💾 بک‌آپ دیتابیس")
+@dp.message(F.text == "💾 بک‌آپ")
 async def manual_backup_handler(
     message: Message,
 ):
@@ -5998,7 +6057,7 @@ async def manual_backup_handler(
 
     await message.answer(
         "⏳ در حال تهیه بک‌آپ...",
-        reply_markup=admin_keyboard,
+        reply_markup=admin_more_keyboard,
     )
 
     await send_backup_to_admins(
@@ -6017,7 +6076,7 @@ def set_trial_category_keyboard():
     return trial_settings_keyboard()
 
 
-@dp.message(F.text == "🛡 مدیریت ادمین‌ها")
+@dp.message(F.text == "🛡 ادمین‌ها")
 async def admin_management_start(
     message: Message,
     state: FSMContext,
@@ -6029,7 +6088,7 @@ async def admin_management_start(
         await message.answer(
             "⛔ فقط سوپرادمین‌ها (ادمین‌های اصلی تنظیم‌شده "
             "در فایل .env) به این بخش دسترسی دارند.",
-            reply_markup=admin_keyboard,
+            reply_markup=admin_more_keyboard,
         )
         return
 
@@ -6105,7 +6164,7 @@ async def receive_new_admin_id(
     if is_admin(new_admin_id):
         await message.answer(
             "این کاربر همین الان هم ادمین است.",
-            reply_markup=admin_keyboard,
+            reply_markup=admin_more_keyboard,
         )
         return
 
@@ -6117,14 +6176,14 @@ async def receive_new_admin_id(
     if not added:
         await message.answer(
             "❌ خطا در افزودن ادمین.",
-            reply_markup=admin_keyboard,
+            reply_markup=admin_more_keyboard,
         )
         return
 
     await message.answer(
         f"✅ کاربر <code>{new_admin_id}</code> به عنوان "
         "ادمین اضافه شد.",
-        reply_markup=admin_keyboard,
+        reply_markup=admin_more_keyboard,
         parse_mode="HTML",
     )
 
@@ -6194,7 +6253,7 @@ async def receive_remove_admin_id(
             "⛔ این کاربر سوپرادمین است و از طریق ربات "
             "قابل حذف نیست. برای حذف باید از فایل .env "
             "اقدام کنی.",
-            reply_markup=admin_keyboard,
+            reply_markup=admin_more_keyboard,
         )
         return
 
@@ -6203,14 +6262,14 @@ async def receive_remove_admin_id(
     if not removed:
         await message.answer(
             "این کاربر در لیست ادمین‌های اضافه‌شده نبود.",
-            reply_markup=admin_keyboard,
+            reply_markup=admin_more_keyboard,
         )
         return
 
     await message.answer(
         f"✅ دسترسی ادمین کاربر "
         f"<code>{target_id}</code> حذف شد.",
-        reply_markup=admin_keyboard,
+        reply_markup=admin_more_keyboard,
         parse_mode="HTML",
     )
 
@@ -6223,7 +6282,7 @@ async def receive_remove_admin_id(
         pass
 
 
-@dp.message(F.text == "🌐 مدیریت پنل‌های VPN")
+@dp.message(F.text == "🌐 پنل‌ها")
 async def xui_management_start(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
@@ -6585,7 +6644,7 @@ async def xui_category_view_callback(callback: CallbackQuery):
 
 
 
-@dp.message(F.text == "🎬 مدیریت آموزش اتصال")
+@dp.message(F.text == "🎬 آموزش اتصال")
 async def tutorial_admin_start(
     message: Message,
     state: FSMContext,
@@ -6749,7 +6808,7 @@ async def receive_tutorial_video_link(
 
         await message.answer(
             "خطا: اطلاعات کلاینت پیدا نشد. دوباره تلاش کن.",
-            reply_markup=admin_keyboard,
+            reply_markup=admin_more_keyboard,
         )
         return
 
@@ -6806,7 +6865,7 @@ async def receive_tutorial_video_link(
         f"✅ ویدیوی آموزش «{os_data['label']} - "
         f"{client_label}» ثبت شد.\n\n"
         "پیام بالا برای تست به‌صورت پیش‌نمایش برایت ارسال شد.",
-        reply_markup=admin_keyboard,
+        reply_markup=admin_more_keyboard,
     )
 
 
@@ -6849,7 +6908,7 @@ async def products_report(
     )
 
 
-@dp.message(F.text == "👥 مدیریت کاربران")
+@dp.message(F.text == "👥 کاربران")
 async def user_management_start(
     message: Message,
     state: FSMContext,

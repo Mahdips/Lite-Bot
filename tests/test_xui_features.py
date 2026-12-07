@@ -282,8 +282,9 @@ def test_subscription_sender_puts_link_and_qr_in_one_message():
 
 def test_web_sections_keep_panel_management_separate_from_products():
     source = open(bot.__file__, encoding="utf-8").read()
-    assert "زیرساخت پنل‌ها" in source
-    assert "ساخت و مدیریت Config" in source
+    # Lite keeps short menu labels; panels and products stay in separate sections.
+    assert '("panels", "پنل‌ها"' in source
+    assert '("products", "محصولات"' in source
     assert 'href=\'/admin/category/new\'' in source
     assert "افزودن محصول پنلی" in source
 
