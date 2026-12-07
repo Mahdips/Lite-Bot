@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# AVAL BOT one-command Linux installer
+# Lite one-command Linux installer
 set -Eeuo pipefail
 
-INSTALL_DIR="${AVAL_BOT_INSTALL_DIR:-/opt/aval-bot}"
-SERVICE_NAME="aval-bot"
-WEB_SERVICE_NAME="aval-bot-web"
+INSTALL_DIR="${LITEBOT_INSTALL_DIR:-/opt/litebot}"
+SERVICE_NAME="litebot"
+WEB_SERVICE_NAME="litebot-web"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 WEB_SERVICE_FILE="/etc/systemd/system/${WEB_SERVICE_NAME}.service"
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
@@ -13,19 +13,19 @@ if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]]; then
     SOURCE_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 fi
 DRY_RUN=0
-REPO_URL="${AVAL_BOT_REPO:-https://github.com/Mahdips/AVAL_Bot}"
+REPO_URL="${LITEBOT_REPO:-https://github.com/Mahdips/AVAL_Bot}"
 
 installer_error() {
     echo "Installer failed at line ${BASH_LINENO[0]:-unknown}." >&2
 }
 trap installer_error ERR
-REPO_REF="${AVAL_BOT_REF:-main}"
+REPO_REF="${LITEBOT_REF:-main}"
 REMOTE_TMP=""
 NO_START=0
 
 usage() {
     cat <<'EOF'
-AVAL BOT installer
+Lite installer
 
 Run from the project folder:
   sudo bash install.sh
@@ -39,9 +39,9 @@ Options:
   -h, --help     show this help
 
 Environment:
-  AVAL_BOT_INSTALL_DIR=/opt/aval-bot
-  AVAL_BOT_REPO=https://github.com/Mahdips/AVAL_Bot
-  AVAL_BOT_REF=main
+  LITEBOT_INSTALL_DIR=/opt/litebot
+  LITEBOT_REPO=https://github.com/Mahdips/AVAL_Bot
+  LITEBOT_REF=main
 EOF
 }
 
@@ -67,7 +67,7 @@ if [[ -z "$SOURCE_DIR" || ! -f "$SOURCE_DIR/bot.py" ]]; then
     command -v tar >/dev/null 2>&1 || { echo "tar is required for GitHub installation." >&2; exit 1; }
     REMOTE_TMP="$(mktemp -d)"
     trap 'rm -rf "$REMOTE_TMP"' EXIT
-    echo "Downloading AVAL BOT from GitHub..."
+    echo "Downloading Lite from GitHub..."
     REPO_PATH="${REPO_URL#https://github.com/}"
     REPO_PATH="${REPO_PATH#http://github.com/}"
     REPO_PATH="${REPO_PATH%.git}"
@@ -106,7 +106,7 @@ disable_broken_optional_apt_sources() {
     shopt -s nullglob
     for source in /etc/apt/sources.list.d/*; do
         if [[ -f "$source" ]] && grep -q 'packagecloud.io/ookla/speedtest-cli' "$source" 2>/dev/null; then
-            mv "$source" "$source.avalbot-disabled"
+            mv "$source" "$source.litebot-disabled"
             echo "Disabled stale optional APT source: $(basename "$source")"
         fi
     done
@@ -124,7 +124,7 @@ mkdir -p "$INSTALL_DIR"
 # Copy application files, while never overwriting an existing database or .env.
 echo "[2/7] Copying application files to $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR/tests"
-for item in bot.py admin_control.py aval-bot-menu.sh requirements.txt .env.example README.md tests/test_admin_control.py tests/test_terminal_menu.py tests/test_product_edit.py tests/test_product_config_layout.py; do
+for item in bot.py admin_control.py litebot-menu.sh requirements.txt .env.example README.md tests/test_admin_control.py tests/test_terminal_menu.py tests/test_product_edit.py tests/test_product_config_layout.py; do
     if [[ -f "$SOURCE_DIR/$item" ]]; then
         cp -f "$SOURCE_DIR/$item" "$INSTALL_DIR/$item"
     fi
@@ -137,8 +137,8 @@ if [[ ! -f "$INSTALL_DIR/bot.db" && -f "$SOURCE_DIR/bot.db" ]]; then
 fi
 cp -f "$SOURCE_DIR/install.sh" "$INSTALL_DIR/install.sh"
 chmod 750 "$INSTALL_DIR/install.sh"
-if [[ -f "$INSTALL_DIR/aval-bot-menu.sh" ]]; then
-    install -m 755 "$INSTALL_DIR/aval-bot-menu.sh" /usr/local/bin/aval-bot-menu
+if [[ -f "$INSTALL_DIR/litebot-menu.sh" ]]; then
+    install -m 755 "$INSTALL_DIR/litebot-menu.sh" /usr/local/bin/litebot-menu
 fi
 
 VENV_DIR="$INSTALL_DIR/.venv"
@@ -408,28 +408,28 @@ fi
 
 # Create a restricted service account.
 echo "[4/7] Creating service account..."
-if ! id avalbot >/dev/null 2>&1; then
-    useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin avalbot
+if ! id litebot >/dev/null 2>&1; then
+    useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin litebot
 fi
-chown -R avalbot:avalbot "$INSTALL_DIR"
+chown -R litebot:litebot "$INSTALL_DIR"
 chmod 600 "$ENV_FILE"
 
 # Validate the installed application before registering it.
 echo "[5/7] Validating Python application..."
-runuser -u avalbot -- env WEB_ONLY=1 "$VENV_DIR/bin/python" -m py_compile "$INSTALL_DIR/bot.py"
+runuser -u litebot -- env WEB_ONLY=1 "$VENV_DIR/bin/python" -m py_compile "$INSTALL_DIR/bot.py"
 
 # Keep Telegram polling and Web Panel in separate services. A Telegram/network
 # failure must not take the admin panel offline.
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=AVAL Telegram VPN Bot
+Description=Lite Telegram VPN Bot
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=avalbot
-Group=avalbot
+User=litebot
+Group=litebot
 WorkingDirectory=$INSTALL_DIR
 EnvironmentFile=$ENV_FILE
 Environment=WEB_WITH_BOT=0
@@ -444,14 +444,14 @@ EOF
 
 cat > "$WEB_SERVICE_FILE" <<EOF
 [Unit]
-Description=AVAL BOT Web Admin Panel
+Description=Lite Web Admin Panel
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=avalbot
-Group=avalbot
+User=litebot
+Group=litebot
 WorkingDirectory=$INSTALL_DIR
 EnvironmentFile=$ENV_FILE
 Environment=WEB_WITH_BOT=0
@@ -465,33 +465,33 @@ WantedBy=multi-user.target
 EOF
 
 # Install a narrowly-scoped privileged helper for the Web Panel.
-cat > /usr/local/sbin/aval-bot-admin <<'ADMIN_HELPER'
+cat > /usr/local/sbin/litebot-admin <<'ADMIN_HELPER'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 service_key="${1:-}"
 action="${2:-}"
 case "$service_key:$action" in
-    bot:start|bot:stop|bot:restart) unit="aval-bot.service" ;;
+    bot:start|bot:stop|bot:restart) unit="litebot.service" ;;
     bot:remove)
-        /usr/bin/systemctl disable --now aval-bot.service
-        /usr/bin/rm -f /etc/systemd/system/aval-bot.service
+        /usr/bin/systemctl disable --now litebot.service
+        /usr/bin/rm -f /etc/systemd/system/litebot.service
         /usr/bin/systemctl daemon-reload
         exit 0
         ;;
-    bot:status) /usr/bin/systemctl is-active aval-bot.service ; exit $? ;;
-    web:status) /usr/bin/systemctl is-active aval-bot-web.service ; exit $? ;;
-    web:start|web:stop|web:restart) unit="aval-bot-web.service" ;;
+    bot:status) /usr/bin/systemctl is-active litebot.service ; exit $? ;;
+    web:status) /usr/bin/systemctl is-active litebot-web.service ; exit $? ;;
+    web:start|web:stop|web:restart) unit="litebot-web.service" ;;
     *) exit 2 ;;
 esac
 exec /usr/bin/systemctl "$action" "$unit"
 ADMIN_HELPER
-chmod 755 /usr/local/sbin/aval-bot-admin
-cat > /etc/sudoers.d/aval-bot-web <<SUDOERS
-avalbot ALL=(root) NOPASSWD: /usr/local/sbin/aval-bot-admin
+chmod 755 /usr/local/sbin/litebot-admin
+cat > /etc/sudoers.d/litebot-web <<SUDOERS
+litebot ALL=(root) NOPASSWD: /usr/local/sbin/litebot-admin
 SUDOERS
-chmod 440 /etc/sudoers.d/aval-bot-web
+chmod 440 /etc/sudoers.d/litebot-web
 if command -v visudo >/dev/null 2>&1; then
-    visudo -cf /etc/sudoers.d/aval-bot-web >/dev/null
+    visudo -cf /etc/sudoers.d/litebot-web >/dev/null
 fi
 
 systemctl daemon-reload
@@ -540,7 +540,7 @@ print_success_banner() {
     echo "[7/7] Installation complete."
     echo
     echo "${C_GREEN}${C_BOLD}========================================================${C_RESET}"
-    echo "${C_GREEN}${C_BOLD} AVAL BOT installed successfully${C_RESET}"
+    echo "${C_GREEN}${C_BOLD} Lite installed successfully${C_RESET}"
     echo "${C_GREEN}${C_BOLD}========================================================${C_RESET}"
     echo
     echo "${C_BOLD}Service status:${C_RESET}"
@@ -559,7 +559,7 @@ print_success_banner() {
     echo "  ${C_CYAN}http://${SERVER_IP}:${WEB_PORT}/admin${C_RESET}"
     echo
     echo "${C_BOLD}Terminal admin menu:${C_RESET}"
-    echo "  ${C_CYAN}sudo aval-bot-menu${C_RESET}"
+    echo "  ${C_CYAN}sudo litebot-menu${C_RESET}"
     echo
     echo "${C_BOLD}Quick commands:${C_RESET}"
     echo "  Status:    ${C_CYAN}sudo systemctl status $SERVICE_NAME${C_RESET}"
@@ -577,5 +577,5 @@ echo "${C_RED}${C_BOLD}One or more services are inactive.${C_RESET}"
 echo "To check:"
 echo "  ${C_CYAN}sudo systemctl status $SERVICE_NAME --no-pager${C_RESET}"
 echo "  ${C_CYAN}sudo journalctl -u $SERVICE_NAME -n 80 --no-pager${C_RESET}"
-echo "Or open the menu: ${C_CYAN}sudo aval-bot-menu${C_RESET}"
+echo "Or open the menu: ${C_CYAN}sudo litebot-menu${C_RESET}"
 exit 1

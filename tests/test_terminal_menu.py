@@ -3,7 +3,7 @@ import subprocess
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-MENU = PROJECT / "aval-bot-menu.sh"
+MENU = PROJECT / "litebot-menu.sh"
 INSTALLER = PROJECT / "install.sh"
 
 
@@ -43,6 +43,6 @@ def test_terminal_menu_and_installer_are_shell_valid():
 
 def test_installer_installs_terminal_menu_command():
     source = INSTALLER.read_text(encoding="utf-8")
-    assert "aval-bot-menu.sh" in source
-    assert "/usr/local/bin/aval-bot-menu" in source
+    assert "litebot-menu.sh" in source
+    assert "/usr/local/bin/litebot-menu" in source
     assert "chmod 755" in source

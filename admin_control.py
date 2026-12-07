@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-SERVICE_NAMES = {"bot": "aval-bot", "web": "aval-bot-web"}
+SERVICE_NAMES = {"bot": "litebot", "web": "litebot-web"}
 ALLOWED_ACTIONS = {"start", "stop", "restart", "remove", "status"}
 ALLOWED_CONFIG_KEYS = {"BOT_TOKEN", "ADMIN_IDS", "WEB_ADMIN_PASSWORD"}
 
@@ -61,8 +61,8 @@ def build_service_command(service: str, action: str) -> list[str]:
     if action == "remove" and service != "bot":
         raise ValueError("only bot can be removed")
     if action == "status":
-        return ["sudo", "-n", "/usr/local/sbin/aval-bot-admin", service, action]
-    return ["sudo", "-n", "/usr/local/sbin/aval-bot-admin", service, action]
+        return ["sudo", "-n", "/usr/local/sbin/litebot-admin", service, action]
+    return ["sudo", "-n", "/usr/local/sbin/litebot-admin", service, action]
 
 
 def update_env_file(path: str | Path, updates: dict[str, str]) -> None:

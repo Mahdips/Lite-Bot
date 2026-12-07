@@ -45,9 +45,9 @@ def test_validate_config_updates_accepts_password_without_returning_it():
 
 
 def test_build_service_command_allows_only_safe_known_actions():
-    assert build_service_command("bot", "restart") == ["sudo", "-n", "/usr/local/sbin/aval-bot-admin", "bot", "restart"]
-    assert build_service_command("bot", "remove") == ["sudo", "-n", "/usr/local/sbin/aval-bot-admin", "bot", "remove"]
-    assert build_service_command("web", "status") == ["sudo", "-n", "/usr/local/sbin/aval-bot-admin", "web", "status"]
+    assert build_service_command("bot", "restart") == ["sudo", "-n", "/usr/local/sbin/litebot-admin", "bot", "restart"]
+    assert build_service_command("bot", "remove") == ["sudo", "-n", "/usr/local/sbin/litebot-admin", "bot", "remove"]
+    assert build_service_command("web", "status") == ["sudo", "-n", "/usr/local/sbin/litebot-admin", "web", "status"]
 
     with pytest.raises(ValueError):
         build_service_command("database", "restart")

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# AVAL BOT safe terminal administration menu
+# Lite safe terminal administration menu
 set -Eeuo pipefail
 
-INSTALL_DIR="${AVAL_BOT_INSTALL_DIR:-/opt/aval-bot}"
+INSTALL_DIR="${LITEBOT_INSTALL_DIR:-/opt/litebot}"
 ENV_FILE="$INSTALL_DIR/.env"
-BOT_SERVICE="aval-bot"
-WEB_SERVICE="aval-bot-web"
+BOT_SERVICE="litebot"
+WEB_SERVICE="litebot-web"
 
 pause_menu() {
     printf '\nPress Enter to continue... '
@@ -74,7 +74,7 @@ backup_database() {
     backup_file="$backup_dir/bot-$(date +%Y%m%d-%H%M%S).db"
     if [[ -f "$INSTALL_DIR/bot.db" ]]; then
         cp -p "$INSTALL_DIR/bot.db" "$backup_file"
-        chown avalbot:avalbot "$backup_file" 2>/dev/null || true
+        chown litebot:litebot "$backup_file" 2>/dev/null || true
         chmod 600 "$backup_file"
         echo "Database backup created: $backup_file"
     else
@@ -87,26 +87,26 @@ remove_bot_service() {
     read -r -p 'Type REMOVE to confirm: ' confirmation </dev/tty
     [[ "$confirmation" == "REMOVE" ]] || { echo 'Cancelled.'; return 0; }
     systemctl disable --now "$BOT_SERVICE" || true
-    rm -f /etc/systemd/system/aval-bot.service
+    rm -f /etc/systemd/system/litebot.service
     systemctl daemon-reload
     echo 'Bot service removed.'
 }
 
 purge_bot() {
     echo 'This removes the ENTIRE bot installation:'
-    echo '    - aval-bot and aval-bot-web services are stopped and removed'
-    echo '    - The whole install directory (/opt/aval-bot) is deleted'
+    echo '    - litebot and litebot-web services are stopped and removed'
+    echo '    - The whole install directory (/opt/litebot) is deleted'
     echo '    - Terminal menu, privileged helper and sudoers entry are removed'
     echo
     echo 'A copy of .env and bot.db is saved before removal at:'
-    echo '    /root/aval-bot-backup-<timestamp>'
+    echo '    /root/litebot-backup-<timestamp>'
     echo
     echo 'This cannot be undone.'
     read -r -p 'Type PURGE to confirm: ' confirmation </dev/tty
     [[ "$confirmation" == "PURGE" ]] || { echo 'Cancelled.'; return 0; }
 
     # 1) Save a safe copy of config and database before removal
-    backup_root="/root/aval-bot-backup-$(date +%Y%m%d-%H%M%S)"
+    backup_root="/root/litebot-backup-$(date +%Y%m%d-%H%M%S)"
     mkdir -p "$backup_root"
     if [[ -f "$INSTALL_DIR/.env" ]]; then
         cp -p "$INSTALL_DIR/.env" "$backup_root/env-backup" 2>/dev/null || true
@@ -130,12 +130,12 @@ purge_bot() {
     systemctl daemon-reload
 
     # 4) Remove helper, sudoers and terminal menu
-    rm -f /usr/local/sbin/aval-bot-admin
-    rm -f /etc/sudoers.d/aval-bot-web
-    rm -f /usr/local/bin/aval-bot-menu
+    rm -f /usr/local/sbin/litebot-admin
+    rm -f /etc/sudoers.d/litebot-web
+    rm -f /usr/local/bin/litebot-menu
 
     # 5) Remove service account and install directory
-    userdel --system avalbot 2>/dev/null || true
+    userdel --system litebot 2>/dev/null || true
     rm -rf "$INSTALL_DIR"
 
     echo
@@ -148,7 +148,7 @@ purge_bot() {
 while true; do
     clear
     echo '========================================='
-    echo '          AVAL BOT Terminal Panel'
+    echo '          Lite Terminal Panel'
     echo '========================================='
     echo '1) Start Bot'
     echo '2) Stop Bot'

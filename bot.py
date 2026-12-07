@@ -57,9 +57,9 @@ _persist_dir = Path(os.getenv("DATABASE_FILE", str(BASE_DIR / "bot.db"))).parent
 ENV_FILE = (_persist_dir / ".env") if os.getenv("DATABASE_FILE") else (BASE_DIR / ".env")
 load_dotenv(ENV_FILE)
 
-app = FastAPI(title="AVAL BOT Admin")
+app = FastAPI(title="Lite Admin")
 
-WEB_SESSION_COOKIE = "aval_web_session"
+WEB_SESSION_COOKIE = "lite_web_session"
 WEB_SESSIONS = {}
 WEB_SESSION_TTL = 60 * 60 * 8
 
@@ -143,7 +143,7 @@ WEB_ADMIN_JS = r"""
 function initDrawer(){var burger=document.querySelector("[data-burger]");var side=document.querySelector(".side");var scrim=document.querySelector(".side-scrim");if(!burger||!side)return;function open(){side.classList.add("open");scrim&&scrim.classList.add("show")}function close(){side.classList.remove("open");scrim&&scrim.classList.remove("show")}burger.addEventListener("click",function(){side.classList.contains("open")?close():open()});scrim&&scrim.addEventListener("click",close);side.querySelectorAll("a").forEach(function(a){a.addEventListener("click",close)})}
 var stack;function ensureStack(){if(stack)return stack;stack=document.createElement("div");stack.className="toast-stack";document.body.appendChild(stack);return stack}
 function showToast(message,type){if(!message)return;var s=ensureStack();var el=document.createElement("div");el.className="toast "+(type==="error"?"error":"success");var icon=type==="error"?"!":"✓";el.innerHTML='<span class="t-ic">'+icon+'</span><span>'+message+'</span><button type="button" class="t-close" aria-label="بستن">✕</button>';s.appendChild(el);requestAnimationFrame(function(){el.classList.add("show")});function remove(){el.classList.remove("show");setTimeout(function(){el.remove()},250)}el.querySelector(".t-close").addEventListener("click",remove);setTimeout(remove,4200)}
-window.AvalToast=showToast;
+window.LiteToast=showToast;
 function initFlashAsToast(){var flash=document.querySelector(".flash");if(flash)showToast(flash.textContent.trim(),flash.classList.contains("err")?"error":"success")}
 function ensureModal(){var existing=document.getElementById("confirm-modal");if(existing)return existing;var overlay=document.createElement("div");overlay.className="modal-overlay";overlay.id="confirm-modal";overlay.innerHTML='<div class="modal"><div class="m-ic">!</div><h3 id="confirm-title">حذف این مورد؟</h3><p id="confirm-body">این عملیات قابل بازگشت نیست.</p><div class="m-actions"><button type="button" class="btn secondary" data-cancel>انصراف</button><button type="button" class="btn danger" data-confirm>حذف کن</button></div></div>';document.body.appendChild(overlay);return overlay}
 function initDeleteModals(){var forms=document.querySelectorAll("form[data-confirm-delete]");if(!forms.length)return;var overlay=ensureModal();var titleEl=overlay.querySelector("#confirm-title");var bodyEl=overlay.querySelector("#confirm-body");var cancelBtn=overlay.querySelector("[data-cancel]");var confirmBtn=overlay.querySelector("[data-confirm]");var pendingForm=null;function close(){overlay.classList.remove("show");pendingForm=null}forms.forEach(function(form){form.addEventListener("submit",function(e){if(form.dataset.confirmed==="1")return;e.preventDefault();pendingForm=form;titleEl.textContent=form.getAttribute("data-confirm-title")||"حذف این مورد؟";bodyEl.textContent=form.getAttribute("data-confirm-delete")||"این عملیات قابل بازگشت نیست.";overlay.classList.add("show")})});cancelBtn.addEventListener("click",close);overlay.addEventListener("click",function(e){if(e.target===overlay)close()});document.addEventListener("keydown",function(e){if(e.key==="Escape")close()});confirmBtn.addEventListener("click",function(){if(!pendingForm)return;pendingForm.dataset.confirmed="1";pendingForm.requestSubmit?pendingForm.requestSubmit():pendingForm.submit();close()})}
@@ -155,14 +155,14 @@ document.addEventListener("DOMContentLoaded",function(){initDrawer();initFlashAs
 
 WEB_ADMIN_HTML = ("""
 <!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ title }} | AVAL BOT</title><style>__CSS__</style></head><body>
-<div class="mobile-bar"><div class="brand"><span class="mark">A</span> AVAL <span style="color:var(--muted)">BOT</span></div><button class="burger" data-burger aria-label="منو">☰</button></div>
+<title>{{ title }} · Lite</title><style>__CSS__</style></head><body>
+<div class="mobile-bar"><div class="brand"><span class="mark">L</span> Lite</div><button class="burger" data-burger aria-label="منو">☰</button></div>
 <div class="side-scrim"></div>
 <div class="shell">
-<aside class="side"><div class="brand"><span class="mark">A</span><div>AVAL <span>پنل مدیریت</span></div></div>
+<aside class="side"><div class="brand"><span class="mark">L</span><div>Lite <span>پنل مدیریت</span></div></div>
 <div class="nav-label">مدیریت سامانه</div>
 <nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<a href="/admin/logout" class="logout"><span class="ic">⏻</span>خروج</a></nav>
-<div class="side-foot">AVAL BOT Admin</div>
+<div class="side-foot">Lite</div>
 </aside>
 <main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><div class="avatar">A</div><span class="dot"></span> پنل مدیریت امن</div></div>
 {% if flash %}<div class="flash">{{flash}}</div>{% endif %}
@@ -175,7 +175,7 @@ WEB_ADMIN_HTML = ("""
 WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "کنترل Bot و تنظیمات", "⚙️"), ("backups", "بک‌آپ دیتابیس", "💾"), ("panels", "زیرساخت پنل‌ها", "🌐"), ("products", "ساخت و مدیریت Config", "🛍"), ("home", "جایگذاری دکمه‌های Bot", "🧩"), ("users", "کاربران", "👥")]
 
 def web_render(section, title, body, request, flash=None):
-    return HTMLResponse(Template(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, flash=flash or request.query_params.get("flash") or request.cookies.get("aval_flash")))
+    return HTMLResponse(Template(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash")))
 
 def web_guard(request):
     token=request.cookies.get(WEB_SESSION_COOKIE)
@@ -187,7 +187,7 @@ def web_guard(request):
 
 
 def web_login_page(error=""):
-    return HTMLResponse("""<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ورود مدیریت | AVAL BOT</title>
+    return HTMLResponse("""<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ورود | Lite</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
 :root{--bg:#0a0d14;--glass:rgba(255,255,255,.045);--glass-border-2:rgba(255,255,255,.14);--text:#eef1fb;--muted:#8992ad;--accent:#7c9eff;--accent-2:#3ddbc0;--accent-ink:#071022;--danger:#ff6b7b;--radius-lg:20px;--radius-sm:10px}
@@ -204,7 +204,7 @@ button:hover{filter:brightness(1.07)}
 </style></head><body>
 <form class='login-box' method='post' action='/admin/login'>
 <div class='mark'>A</div>
-<h2>ورود به مدیریت AVAL BOT</h2>
+<h2>ورود به Lite</h2>
 <p>رمز پنل را وارد کنید.</p>
 <label>رمز عبور</label>
 <input name='password' type='password' required autofocus placeholder='••••••••'>
@@ -265,7 +265,7 @@ async def web_runtime_config(request: Request):
         if IS_CONTAINER_PLATFORM and not ENV_FILE.exists():
             try:
                 ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-                ENV_FILE.write_text("# managed by AVAL BOT admin panel\n", encoding="utf-8")
+                ENV_FILE.write_text("# managed by Lite admin panel\n", encoding="utf-8")
             except OSError:
                 pass
         update_env_file(ENV_FILE, updates)
@@ -400,7 +400,7 @@ async def web_backups_list(request: Request):
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
-<title>بک‌آپ‌ها — AVAL BOT</title>
+<title>بک‌آپ‌ها — Lite</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body {{ font-family: system-ui, sans-serif; background:#0f1115; color:#e5e7eb; padding:20px; }}
@@ -542,7 +542,7 @@ async def web_runtime_delete_bot(request: Request):
         message = "این پلتفرم از حذف سرویس پشتیبانی نمی‌کند."
         return RedirectResponse(f"/admin?section=runtime&flash={quote(message)}", status_code=303)
     try:
-        subprocess.run(["sudo", "-n", "/usr/local/sbin/aval-bot-admin", "bot", "remove"], capture_output=True, timeout=20, check=False)
+        subprocess.run(["sudo", "-n", "/usr/local/sbin/litebot-admin", "bot", "remove"], capture_output=True, timeout=20, check=False)
         message = "سرویس Bot حذف شد؛ Web Panel و دیتابیس دست‌نخورده باقی ماندند."
     except (OSError, subprocess.SubprocessError):
         message = "حذف سرویس Bot انجام نشد."
@@ -567,7 +567,7 @@ async def web_admin(request: Request):
                 active = True
             else:
                 try:
-                    result = subprocess.run(["sudo", "-n", "/usr/local/sbin/aval-bot-admin", service_key, "status"], capture_output=True, text=True, timeout=5)
+                    result = subprocess.run(["sudo", "-n", "/usr/local/sbin/litebot-admin", service_key, "status"], capture_output=True, text=True, timeout=5)
                     active = result.returncode == 0 and result.stdout.strip() == "active"
                 except (OSError, subprocess.SubprocessError):
                     active = False
@@ -1078,9 +1078,11 @@ try:
 except (RuntimeError, ValueError) as error:
     raise RuntimeError("TELEGRAM_PROXY تنظیم شده اما قابل استفاده نیست؛ آدرس Proxy را بررسی کن.") from error
 
-bot = None
-if BOT_TOKEN and not WEB_ONLY_MODE:
-    bot = Bot(token=BOT_TOKEN, session=telegram_session)
+# The Bot object is created whenever a token exists, in both modes. Creating it
+# opens no connection; only polling does. The web service needs it too: when an
+# admin approves an order from the web panel, the config is delivered through
+# this object. With WEB_ONLY the panel used to crash with bot=None.
+bot = Bot(token=BOT_TOKEN, session=telegram_session) if BOT_TOKEN else None
 dp = Dispatcher(storage=MemoryStorage())
 
 
@@ -8974,7 +8976,7 @@ async def main():
                 f"📡 وضعیت ربات: <b>فعال</b>\n"
                 f"🌐 آدرس وب‌پنل: <code>{html.escape(panel_address)}</code>\n\n"
                 "🛠 پنل مدیریت ترمینال:\n"
-                "<code>sudo aval-bot-menu</code>\n\n"
+                "<code>sudo litebot-menu</code>\n\n"
                 "⚙️ تنظیمات از داخل وب‌پنل در بخش «کنترل Bot و تنظیمات» قابل تغییر است."
             )
             for admin_id in ADMIN_IDS:
