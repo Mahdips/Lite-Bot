@@ -1049,6 +1049,12 @@ except ValueError:
 if AUTO_APPROVE_MINUTES < 1:
     AUTO_APPROVE_MINUTES = 30
 
+# AUTO_APPROVE_MINUTES only closes abandoned unpaid orders by default. To also
+# auto-approve receipts nobody has reviewed (and credit unreviewed top-ups)
+# set AUTO_APPROVE_UNREVIEWED=1. Off by default: with it on, anyone who sends
+# any photo gets a subscription once the timer runs out.
+AUTO_APPROVE_UNREVIEWED = os.getenv("AUTO_APPROVE_UNREVIEWED", "0").strip().lower() in ("1", "true", "yes", "on")
+
 
 REQUIRED_CHANNEL = os.getenv(
     "REQUIRED_CHANNEL",
@@ -1100,6 +1106,20 @@ TUTORIAL_STRUCTURE = {
 def get_telegram_proxy() -> str | None:
     proxy = os.getenv("TELEGRAM_PROXY", "").strip()
     return proxy or None
+
+
+def review_timer_text(kind: str) -> str:
+    """The last line of the card-to-card instructions, truthful for the current mode."""
+    if AUTO_APPROVE_UNREVIEWED:
+        return f"⏱ اگر تا {AUTO_APPROVE_MINUTES} دقیقه رسید بررسی نشود، {kind} خودکار تأیید می‌شود."
+    return "⏱ بعد از ارسال رسید، معمولاً در چند دقیقه تأیید می‌شود."
+
+
+def auto_approve_mode_text() -> str:
+    """One line for the admin panel header."""
+    if AUTO_APPROVE_UNREVIEWED:
+        return f"⏱ تأیید خودکار رسیدهای بررسی‌نشده: روشن ({AUTO_APPROVE_MINUTES} دقیقه)"
+    return "⏱ تأیید خودکار رسیدهای بررسی‌نشده: خاموش — هر رسید را خودت تأیید می‌کنی"
 
 
 BOT_COMMANDS_PUBLIC = (("start", "شروع"), ("help", "راهنما"))
@@ -4330,20 +4350,36 @@ def get_latest_waiting_order(
     return order
 
 
-def get_expired_orders():
+def _rows_past_deadline(table: str):
+    """pending_admin rows of `table` whose deadline has passed."""
     connection = get_db()
-    orders = connection.execute(
-        """
-        SELECT id
-        FROM orders
-        WHERE status = 'pending_admin'
-        AND expires_at <= ?
-        ORDER BY id ASC
-        """,
-        (now_text(),),
-    ).fetchall()
-    connection.close()
-    return orders
+    try:
+        return connection.execute(
+            f"""
+            SELECT id
+            FROM {table}
+            WHERE status = 'pending_admin'
+            AND expires_at <= ?
+            ORDER BY id ASC
+            """,
+            (now_text(),),
+        ).fetchall()
+    finally:
+        connection.close()
+
+
+def get_expired_orders():
+    """Orders the auto-approve worker may approve.
+
+    Empty unless AUTO_APPROVE_UNREVIEWED is on: an unreviewed receipt is not
+    proof of payment.
+    """
+    return _rows_past_deadline("orders") if AUTO_APPROVE_UNREVIEWED else []
+
+
+def get_expired_topups():
+    """Top-ups the auto-approve worker may credit (same opt-in as orders)."""
+    return _rows_past_deadline("topup_requests") if AUTO_APPROVE_UNREVIEWED else []
 
 
 def approve_manual_order(
@@ -4929,24 +4965,6 @@ def cancel_topup(
     return cancelled
 
 
-def get_expired_topups():
-    connection = get_db()
-
-    topups = connection.execute(
-        """
-        SELECT id
-        FROM topup_requests
-        WHERE status = 'pending_admin'
-        AND expires_at <= ?
-        ORDER BY id ASC
-        """,
-        (now_text(),),
-    ).fetchall()
-
-    connection.close()
-    return topups
-
-
 def approve_topup(
     topup_id: int,
     approved_by: int,
@@ -5478,9 +5496,8 @@ async def auto_approve_worker():
 
                     await bot.send_message(
                         result["telegram_id"],
-                        "⏱ چون ادمین تا پایان زمان تعیین‌شده "
-                        "رسید را بررسی نکرد، سفارش شما "
-                        "به‌صورت خودکار تأیید شد.",
+                        "⏱ چون رسید تا پایان زمان تعیین‌شده بررسی نشد، "
+                        "سفارش شما به‌صورت خودکار تأیید شد.",
                     )
 
                 except Exception as error:
@@ -5517,9 +5534,8 @@ async def auto_approve_worker():
                 try:
                     await bot.send_message(
                         result["telegram_id"],
-                        "⏱ چون ادمین تا پایان زمان تعیین‌شده "
-                        "رسید را بررسی نکرد، شارژ کیف پول شما "
-                        "به‌صورت خودکار تأیید شد.\n\n"
+                        "⏱ چون رسید تا پایان زمان تعیین‌شده بررسی نشد، "
+                        "شارژ کیف پول شما به‌صورت خودکار تأیید شد.\n\n"
                         f"💰 مبلغ: "
                         f"<b>{result['amount']:,.0f}</b> تومان\n"
                         f"👛 موجودی جدید: "
@@ -5705,7 +5721,7 @@ async def admin_handler(
     await state.clear()
 
     await message.answer(
-        "🛠 پنل مدیریت Lite",
+        f"🛠 پنل مدیریت Lite\n{auto_approve_mode_text()}",
         reply_markup=admin_keyboard,
     )
 
@@ -5739,7 +5755,7 @@ async def admin_back_to_main_handler(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
     await state.clear()
-    await message.answer("🛠 پنل مدیریت Lite", reply_markup=admin_keyboard)
+    await message.answer(f"🛠 پنل مدیریت Lite\n{auto_approve_mode_text()}", reply_markup=admin_keyboard)
 
 
 @dp.message(F.text == "❌ لغو")
@@ -7950,8 +7966,7 @@ async def pay_card_callback(
         f"<b>{html.escape(CARD_OWNER)}</b>\n\n"
         "بعد از انجام کارت‌به‌کارت، روی دکمه "
         "«ارسال رسید پرداخت» بزن و عکس رسید را ارسال کن.\n\n"
-        f"⏱ اگر ادمین تا {AUTO_APPROVE_MINUTES} دقیقه "
-        "رسید را بررسی نکند، سفارش خودکار تأیید می‌شود.",
+        + review_timer_text("سفارش"),
         reply_markup=payment_keyboard(
             order["id"]
         ),
@@ -8934,8 +8949,7 @@ async def receive_topup_amount(
         f"<b>{html.escape(CARD_OWNER)}</b>\n\n"
         "بعد از انجام کارت‌به‌کارت، روی دکمه "
         "«ارسال رسید پرداخت» بزن و عکس رسید را ارسال کن.\n\n"
-        f"⏱ اگر ادمین تا {AUTO_APPROVE_MINUTES} دقیقه "
-        "رسید را بررسی نکند، شارژ خودکار تأیید می‌شود.",
+        + review_timer_text("شارژ"),
         reply_markup=topup_payment_keyboard(
             topup["id"]
         ),
