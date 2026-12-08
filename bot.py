@@ -108,7 +108,7 @@ _JINJA = Environment(autoescape=True)
 
 WEB_ADMIN_CSS = r""":root{--bg:#f6f7f9;--surface:#fff;--line:#e6e8ec;--line-2:#d5d9df;--text:#16181d;--muted:#667085;--muted-2:#98a2b3;--accent:#2563eb;--accent-soft:#eff4ff;--ok:#12805c;--ok-soft:#e8f6f0;--danger:#c4323f;--danger-soft:#fdecee;--warn:#b45309;--radius:10px;--font:'Vazirmatn',Tahoma,'Segoe UI',sans-serif}
 *{box-sizing:border-box}html{color-scheme:light}body{margin:0;min-height:100vh;font-family:var(--font);color:var(--text);background:var(--bg);font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
-::selection{background:var(--accent);color:#fff}a{color:var(--accent);text-decoration:none}button{font-family:inherit}
+::selection{background:var(--accent);color:#fff}a{color:var(--accent);text-decoration:none}button{font-family:inherit;color:var(--text);background:none}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .shell{display:flex;min-height:100vh}
 .side{width:232px;flex-shrink:0;padding:20px 12px;position:sticky;top:0;height:100vh;border-left:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;z-index:20}
@@ -201,6 +201,7 @@ body.dark .table-wrap{background:var(--surface)}
 body.dark tbody tr:hover{background:#1d2129}
 body.dark pre,body.dark code{background:var(--bg)}
 body.dark .modal{box-shadow:0 20px 50px -20px rgba(0,0,0,.7)}
+body.dark .avatar{background:var(--line-2);color:var(--text)}
 .login-box{width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px 26px}
 .login-box h2{margin:0 0 6px;font-size:17px}.login-box p{margin:0 0 18px;color:var(--muted);font-size:13px}
 .login-box .mark{margin-bottom:16px}
@@ -237,7 +238,7 @@ WEB_ADMIN_HTML = ("""
 <nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<a href="/admin/toggle-theme" class="theme-toggle"><span class="ic">🌙</span>حالت تیره</a><form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
 <div class="side-foot">Lite</div>
 </aside>
-<main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><a class="theme-switch" href="/admin/toggle-theme"><span class="theme-option" data-theme-option="light">☀️ روشن</span><span class="theme-option" data-theme-option="dark">🌙 تیره</span></a><div class="avatar">A</div><span class="dot"></span> پنل مدیریت</div></div>
+<main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><a class="theme-switch" href="/admin/toggle-theme?section=/admin?section={{ section }}"><span class="theme-option" data-theme-option="light">☀️ روشن</span><span class="theme-option" data-theme-option="dark">🌙 تیره</span></a><div class="avatar">A</div><span class="dot"></span> پنل مدیریت</div></div>
 {% if flash %}<div class="flash">{{flash}}</div>{% endif %}
 {{ body|safe }}
 </main></div>
@@ -1069,7 +1070,10 @@ def web_toggle_theme(request: Request):
     current = request.cookies.get("lite_theme", "light")
     target = request.query_params.get("to", "")
     next_theme = target if target in ("light", "dark") else ("dark" if current != "dark" else "light")
-    response = RedirectResponse("/admin", status_code=303)
+    back = str(request.query_params.get("back") or request.query_params.get("section") or "/admin")
+    if not back.startswith("/admin"):
+        back = "/admin"  # never bounce off the panel
+    response = RedirectResponse(back, status_code=303)
     response.set_cookie("lite_theme", next_theme, max_age=365 * 86400, httponly=False, samesite="strict")
     return response
 
