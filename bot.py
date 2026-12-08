@@ -3212,8 +3212,14 @@ def products_keyboard(user_id: int | None = None):
                 )
             ])
 
-    if any_custom_pricing():
-        buttons.append([InlineKeyboardButton(text="🧩 کانفیگ دلخواه", callback_data="custom_config:start")])
+    for product in products:
+        if product["price_per_gb"] is None and product["price_per_30_days"] is None:
+            continue
+        base = price_for_user(user_id, product["price"]) if user_id else float(product["price"])
+        buttons.append([InlineKeyboardButton(
+            text=f"🧩 {product_button_label(product['name'] + ' — حجم دلخواه', base)}",
+            callback_data=f"custom_config:{product['id']}",
+        )])
     buttons.append([InlineKeyboardButton(text="❌ بستن", callback_data="close_message")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -8737,7 +8743,8 @@ async def buy_start(
         )
         return
 
-    if len(products) == 1:
+    has_rules = any(p["price_per_gb"] is not None or p["price_per_30_days"] is not None for p in products)
+    if len(products) == 1 and not has_rules:
         await buy_product_by_id(message, products[0])
         return
 

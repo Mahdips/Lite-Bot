@@ -121,7 +121,7 @@ def test_products_keyboard_offers_custom_config(shop):
     bot.set_product_pricing(shop, price_per_gb=5000, price_per_30_days=40000)
     keyboard = bot.products_keyboard(user_id=999)
     texts = [btn.text for row in keyboard.inline_keyboard for btn in row]
-    assert any("کانفیگ دلخواه" in t for t in texts)
+    assert any("حجم دلخواه" in t for t in texts)
 
 
 def test_no_custom_option_without_any_rule(shop):
