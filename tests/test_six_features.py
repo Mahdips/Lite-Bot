@@ -157,8 +157,16 @@ def test_product_button_is_rtl_isolated():
     from bot import product_button_label
 
     label = product_button_label("VIP 30GB", 127000)
-    assert "\u202b" in label or "\u2066" in label  # an RTL isolate/embedding mark
-    assert "127,000" in label and "VIP 30GB" in label
+    assert "\u200f" in label and "\u2067" in label and "\u2069" in label  # RLM + FSI/PDI seals
+    assert "۱۲۷٬۰۰۰" in label  # Persian digits: they cannot drift in RTL
+    assert "تومان" in label and "VIP 30GB" in label
+
+
+def test_persian_price_format():
+    from bot import fa_price
+
+    assert fa_price(127000) == "۱۲۷٬۰۰۰"
+    assert fa_price(42000) == "۴۲٬۰۰۰"
 
 
 def test_web_product_rows_use_the_same_label_helper():

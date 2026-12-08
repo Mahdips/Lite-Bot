@@ -2875,15 +2875,32 @@ cancel_keyboard = ReplyKeyboardMarkup(
 )
 
 
+FA_DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
+
+
+def fa_price(price: float) -> str:
+    """A price in Persian digits, the only form that cannot drift inside RTL text."""
+    return f"{price:,.0f}".translate(FA_DIGITS)
+
+
 def product_button_label(name: str, price: float, panel: bool = False) -> str:
     """One product line for a Telegram button.
 
-    A bare 'name | price تومان' renders in RTL clients with the price visually
-    first (the bug in the user's screenshot). An RTL isolate keeps the logical
-    order: name on the right, price on the left.
+    Button labels are the one place Telegram clients render BiDi inconsistently
+    (several ignore \u202b embeddings entirely, which scrambled 'VIP 30 گیگ |
+    127,000 تومان' into 'price in the middle of the name'). The label is built
+    from direction-sealed segments instead of relying on one control char:
+
+    - RLM first, so first-strong clients pick an RTL base;
+    - the name sealed in FSI..PDI: mixed names like 'VIP 30 گیگ' render as one
+      unit instead of splitting at the Latin/Persian boundary;
+    - the price in Persian digits glued to 'تومان' (Arabic-script digits are
+      AN and cannot drift away from the word), also sealed.
     """
     suffix = " | پنلی" if panel else ""
-    return "\u202b" + f"{name}{suffix} | {price:,.0f} تومان" + "\u202c"
+    name_seg = f"\u2067{name}{suffix}\u2069"
+    price_seg = f"\u2067{fa_price(price)} تومان\u2069"
+    return "\u200f" + name_seg + " | " + price_seg
 
 
 def products_keyboard():
@@ -2944,7 +2961,8 @@ def admin_products_keyboard():
     buttons = []
     products = get_products()
     for product in products:
-        label = product_button_label(product["name"], product["price"], panel=True).replace("\u202b", "\u202b🌐 ")
+        label = product_button_label(product["name"], product["price"], panel=True)
+        label = "\u200f🌐 " + label[1:]  # keep the RLM, swap the globe in front
         buttons.append([InlineKeyboardButton(
             text=label, callback_data=f"stock_product:{product['id']}"
         )])
