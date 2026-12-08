@@ -8,7 +8,7 @@ from pathlib import Path
 
 SERVICE_NAMES = {"bot": "litebot", "web": "litebot-web"}
 ALLOWED_ACTIONS = {"start", "stop", "restart", "remove", "status"}
-ALLOWED_CONFIG_KEYS = {"BOT_TOKEN", "ADMIN_IDS", "WEB_ADMIN_PASSWORD"}
+ALLOWED_CONFIG_KEYS = {"BOT_TOKEN", "ADMIN_IDS", "WEB_ADMIN_PASSWORD", "CARD_NUMBER", "CARD_OWNER"}
 
 
 def _dotenv_quote(value: str) -> str:
@@ -52,7 +52,24 @@ def validate_config_updates(updates: dict[str, str]) -> dict[str, str]:
         result["ADMIN_IDS"] = ids
     if "WEB_ADMIN_PASSWORD" in result and not result["WEB_ADMIN_PASSWORD"]:
         raise ValueError("empty web password")
+    if "CARD_NUMBER" in result or "CARD_OWNER" in result:
+        # card details are printed on receipts, never secrets; format matters
+        number, owner = validate_gateway_card(
+            result.get("CARD_NUMBER", ""), result.get("CARD_OWNER", "")
+        )
+        result["CARD_NUMBER"], result["CARD_OWNER"] = number, owner
     return result
+
+
+def validate_gateway_card(card_number: str, card_owner: str) -> tuple[str, str]:
+    """Receipt details customers see; not secrets, but format-checked."""
+    number = (card_number or "").replace(" ", "").replace("-", "")
+    if not re.fullmatch(r"\d{16}", number):
+        raise ValueError("شماره کارت باید ۱۶ رقم باشد.")
+    owner = (card_owner or "").strip()
+    if not owner:
+        raise ValueError("نام صاحب کارت لازم است.")
+    return number, owner
 
 
 def build_service_command(service: str, action: str) -> list[str]:

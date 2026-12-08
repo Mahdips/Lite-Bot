@@ -49,7 +49,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from jinja2 import Environment
 from aiogram.fsm.storage.memory import MemoryStorage
 
-from admin_control import build_service_command, update_env_file, validate_config_updates, SERVICE_NAMES
+from admin_control import (
+    SERVICE_NAMES,
+    build_service_command,
+    update_env_file,
+    validate_config_updates,
+    validate_gateway_card,
+)
 
 BASE_DIR = Path(__file__).parent
 # On Railway the /app tree is rebuilt on every redeploy, so persisted settings
@@ -239,7 +245,7 @@ WEB_ADMIN_HTML = ("""
 </body></html>
 """).replace("__CSS__", WEB_ADMIN_CSS).replace("__JS__", WEB_ADMIN_JS)
 
-WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
+WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("gateways", "درگاه پرداخت", "💳"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
 
 def web_render(section, title, body, request, flash=None):
     theme = request.cookies.get("lite_theme", "light")
@@ -654,6 +660,40 @@ async def web_admin(request: Request):
         masked_ids = "تنظیم شده (مخفی)" if env_values.get("ADMIN_IDS") else "تنظیم نشده"
         body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password)
         title="کنترل Bot و تنظیمات"
+    elif section=="gateways":
+        card_number, card_owner = card_details()
+        connection = get_db()
+        try:
+            provider_rows = connection.execute("SELECT id, key, title, enabled, config_json FROM payment_providers ORDER BY id").fetchall()
+        finally:
+            connection.close()
+        providers = [dict(row) for row in provider_rows]
+        body = _JINJA.from_string("""
+<div class='card'><h2>💳 کارت‌به‌کارت</h2><p class='muted'>روش پیش‌فرض و همیشه فعال. این جزئیات روی رسید خرید نمایش داده می‌شود.</p>
+<form method='post' action='/admin/gateways/card'>
+<div class='field'><label>شماره کارت (۱۶ رقم)</label><input name='card_number' value='{{ card_number }}' inputmode='numeric' required></div>
+<div class='field'><label>نام صاحب کارت</label><input name='card_owner' value='{{ card_owner }}' required></div>
+<button class='btn primary'>ذخیره</button>
+</form></div>
+<div class='card'><h2>🌐 درگاه‌های دیگر (کریپتو و ...)</h2><p class='muted'>درگاه فعال در صفحه پرداخت ربات قبل از کارت‌به‌کارت نمایش داده می‌شود. پیکربندی به‌صورت JSON ذخیره می‌شود؛ کلیدها هرگز در لیست نمایش داده نمی‌شوند.</p>
+<table class='table'><thead><tr><th>نام</th><th>کلید</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
+{% for p in providers %}
+<tr><td>{{ p.title }}</td><td><code>{{ p.key }}</code></td><td>{% if p.enabled %}<span class='pill ok'>فعال</span>{% else %}<span class='pill'>خاموش</span>{% endif %}</td>
+<td><form method='post' action='/admin/gateways/provider/{{ p.id }}/toggle' style='display:inline'><button class='btn secondary'>{% if p.enabled %}خاموش کن{% else %}روشن کن{% endif %}</button></form>
+<form method='post' action='/admin/gateways/provider/{{ p.id }}/delete' style='display:inline'><button class='btn danger'>حذف</button></form></td></tr>
+{% else %}
+<tr><td colspan='4' class='muted'>هنوز درگاهی اضافه نشده است.</td></tr>
+{% endfor %}
+</tbody></table>
+<h3 style='margin-top:16px'>افزودن درگاه</h3>
+<form method='post' action='/admin/gateways/provider/new'>
+<div class='field'><label>کلید یکتا (مثل nowpayments)</label><input name='key' required pattern='[a-z0-9_-]+'></div>
+<div class='field'><label>عنوان نمایشی</label><input name='title' required></div>
+<div class='field'><label>پیکربندی JSON (مثل {"api_key": "..."})</label><textarea name='config_json' rows='3' placeholder='{}'></textarea></div>
+<button class='btn primary'>افزودن</button>
+</form></div>
+""").render(card_number=card_number, card_owner=card_owner, providers=providers)
+        title = "درگاه‌های پرداخت"
     elif section=="panels":
         rows=connection.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
         body=_JINJA.from_string("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table|safe }}" + "</div>").render(table=_JINJA.from_string("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td><span class='badge info'>{{{'xui':'3x-ui','pasarguard':'PasarGuard'}.get(r['panel_type'],'3x-ui')}}</span></td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
@@ -1034,6 +1074,79 @@ def web_toggle_theme(request: Request):
     return response
 
 
+@app.post("/admin/gateways/card")
+async def web_gateways_card(request: Request):
+    """Edit the card-to-card receipt details."""
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    try:
+        number, owner = validate_gateway_card(str(form.get("card_number") or ""), str(form.get("card_owner") or ""))
+    except ValueError as error:
+        return RedirectResponse("/admin?section=gateways&flash=" + quote(str(error)), status_code=303)
+    update_env_file(ENV_FILE, {"CARD_NUMBER": number, "CARD_OWNER": owner})
+    load_dotenv(ENV_FILE, override=True)
+    return RedirectResponse("/admin?section=gateways&flash=" + quote("جزئیات کارت ذخیره شد."), status_code=303)
+
+
+@app.post("/admin/gateways/provider/new")
+async def web_gateway_provider_new(request: Request):
+    """Register a gateway; it stays disabled until toggled on."""
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    key = str(form.get("key") or "").strip().lower()
+    title = str(form.get("title") or "").strip()
+    config_raw = str(form.get("config_json") or "").strip() or "{}"
+    if not re.fullmatch(r"[a-z0-9_-]+", key) or not title:
+        return RedirectResponse("/admin?section=gateways&flash=" + quote("کلید باید حروف/رقم/خط تیره باشد و عنوان لازم است."), status_code=303)
+    try:
+        config = json.loads(config_raw)
+        if not isinstance(config, dict):
+            raise ValueError
+    except ValueError:
+        return RedirectResponse("/admin?section=gateways&flash=" + quote("پیکربندی JSON معتبر نیست."), status_code=303)
+    connection = get_db()
+    try:
+        try:
+            connection.execute(
+                "INSERT INTO payment_providers (key, title, enabled, config_json, created_at) VALUES (?, ?, 0, ?, ?)",
+                (key, title, json.dumps(config, ensure_ascii=False), now_text()),
+            )
+            connection.commit()
+        except sqlite3.IntegrityError:
+            return RedirectResponse("/admin?section=gateways&flash=" + quote("درگاهی با این کلید از قبل هست."), status_code=303)
+    finally:
+        connection.close()
+    return RedirectResponse("/admin?section=gateways&flash=" + quote(f"درگاه «{title}» اضافه شد (خاموش)."), status_code=303)
+
+
+@app.post("/admin/gateways/provider/{provider_id}/toggle")
+async def web_gateway_provider_toggle(provider_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    connection = get_db()
+    try:
+        connection.execute("UPDATE payment_providers SET enabled = CASE enabled WHEN 1 THEN 0 ELSE 1 END WHERE id = ?", (provider_id,))
+        connection.commit()
+    finally:
+        connection.close()
+    return RedirectResponse("/admin?section=gateways&flash=" + quote("وضعیت درگاه عوض شد."), status_code=303)
+
+
+@app.post("/admin/gateways/provider/{provider_id}/delete")
+async def web_gateway_provider_delete(provider_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    connection = get_db()
+    try:
+        connection.execute("DELETE FROM payment_providers WHERE id = ?", (provider_id,))
+        connection.commit()
+    finally:
+        connection.close()
+    return RedirectResponse("/admin?section=gateways&flash=" + quote("درگاه حذف شد."), status_code=303)
+
+
 @app.post("/admin/logout")
 async def web_logout(request: Request):
     token=request.cookies.get(WEB_SESSION_COOKIE); WEB_SESSIONS.pop(token, None)
@@ -1082,16 +1195,12 @@ ADMIN_IDS = {
 }
 
 
-CARD_NUMBER = os.getenv(
-    "CARD_NUMBER",
-    "شماره کارت تنظیم نشده",
-).strip()
-
-
-CARD_OWNER = os.getenv(
-    "CARD_OWNER",
-    "نام صاحب کارت تنظیم نشده",
-).strip()
+def card_details() -> tuple[str, str]:
+    """Card-to-card receipt details, read live so web edits apply at once."""
+    return (
+        os.getenv("CARD_NUMBER", "").strip() or "شماره کارت تنظیم نشده",
+        os.getenv("CARD_OWNER", "").strip() or "نام صاحب کارت تنظیم نشده",
+    )
 
 
 SUPPORT_USERNAME = os.getenv(
@@ -3138,6 +3247,13 @@ def buy_payment_method_keyboard(order_id: int, wallet_ok: bool = True):
             InlineKeyboardButton(
                 text="👛 پرداخت با کیف پول",
                 callback_data=(f"pay_wallet:{order_id}"),
+            ),
+        ])
+    for provider in enabled_payment_providers():
+        rows.append([
+            InlineKeyboardButton(
+                text=f"🌐 پرداخت با {provider['title']}",
+                callback_data=f"pay_gateway:{provider['key']}:{order_id}",
             ),
         ])
     rows.append([
@@ -8438,7 +8554,34 @@ async def buy_product_callback(
     await callback.answer()
 
 
+@dp.callback_query(F.data.startswith("pay_gateway:"))
+async def _dispatch_pay_gateway(callback: CallbackQuery):
+    await pay_gateway_callback(callback)
+
+
 @dp.callback_query(F.data.startswith("pay_card:"))
+async def pay_gateway_callback(callback: CallbackQuery, bot=None):
+    """User pressed a crypto/other gateway button.
+
+    The provider table exists and the admin can enable providers, but a real
+    charge needs live credentials; until one is configured this tells the
+    user the gateway is not ready instead of dying silently.
+    """
+    try:
+        _, provider_key, order_id = callback.data.split(":", 2)
+    except ValueError:
+        await callback.answer("دستور نامعتبر است.", show_alert=True)
+        return
+    provider = next((p for p in enabled_payment_providers() if p["key"] == provider_key), None)
+    if provider is None:
+        await callback.answer("این درگاه دیگر فعال نیست.", show_alert=True)
+        return
+    if not provider.get("config", {}).get("api_key"):
+        await callback.answer("این درگاه هنوز پیکربندی نشده است؛ کارت‌به‌کارت را انتخاب کن.", show_alert=True)
+        return
+    await callback.answer("درگاه انتخاب شد؛ ادامه‌ی پرداخت به‌زودی فعال می‌شود.", show_alert=True)
+
+
 async def pay_card_callback(
     callback: CallbackQuery,
 ):
@@ -8482,9 +8625,9 @@ async def pay_card_callback(
         "لطفاً مبلغ دقیق را به شماره کارت زیر "
         "کارت‌به‌کارت کن:\n\n"
         f"💳 شماره کارت:\n"
-        f"<code>{html.escape(CARD_NUMBER)}</code>\n\n"
+        f"<code>{html.escape(card_details()[0])}</code>\n\n"
         f"👤 به نام: "
-        f"<b>{html.escape(CARD_OWNER)}</b>\n\n"
+        f"<b>{html.escape(card_details()[1])}</b>\n\n"
         "بعد از انجام کارت‌به‌کارت، روی دکمه "
         "«ارسال رسید پرداخت» بزن و عکس رسید را ارسال کن.\n\n"
         + review_timer_text("سفارش"),
@@ -9508,9 +9651,9 @@ async def receive_topup_amount(
         "لطفاً مبلغ دقیق را به شماره کارت زیر "
         "کارت‌به‌کارت کن:\n\n"
         f"💳 شماره کارت:\n"
-        f"<code>{html.escape(CARD_NUMBER)}</code>\n\n"
+        f"<code>{html.escape(card_details()[0])}</code>\n\n"
         f"👤 به نام: "
-        f"<b>{html.escape(CARD_OWNER)}</b>\n\n"
+        f"<b>{html.escape(card_details()[1])}</b>\n\n"
         "بعد از انجام کارت‌به‌کارت، روی دکمه "
         "«ارسال رسید پرداخت» بزن و عکس رسید را ارسال کن.\n\n"
         + review_timer_text("شارژ"),
