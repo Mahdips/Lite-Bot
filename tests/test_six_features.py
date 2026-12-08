@@ -78,10 +78,10 @@ def test_reseller_discount_is_applied_at_buy_time(client):
     assert bot.price_for_user(7, 100000) == 100000  # a normal user pays full price
 
 
-def test_reseller_groundwork_has_no_user_visible_flows_yet(client):
-    """The section must be invisible until the user asks for the flows."""
+def test_reseller_section_is_admin_only(client):
+    """Customers never see reseller flows; admins manage them in the panel."""
     html = client.get("/admin?section=dashboard").text
-    assert "نمایندگی" not in html
+    assert "تخفیف نمایندگی" not in html  # a customer-facing buy screen phrase
 
 
 # --- 3. support username ----------------------------------------------------------

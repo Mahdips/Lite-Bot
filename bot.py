@@ -201,6 +201,13 @@ body.dark .table-wrap{background:var(--surface)}
 body.dark tbody tr:hover{background:#1d2129}
 body.dark pre,body.dark code{background:var(--bg)}
 body.dark .modal{box-shadow:0 20px 50px -20px rgba(0,0,0,.7)}
+.spark{display:flex;align-items:flex-end;gap:10px;height:110px;padding:6px 0 0}
+.spark-col{display:flex;flex-direction:column;align-items:center;gap:6px;flex:1;min-width:0}
+.spark-col small{color:var(--muted);font-size:10.5px}
+.spark-bar{width:100%;max-width:34px;min-height:3px;background:var(--accent);border-radius:6px 6px 0 0;opacity:.85}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;background:var(--bg);border:1px solid var(--line-2);font-size:11.5px;color:var(--muted)}
+.pill.ok{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}
+.pill.bad{background:var(--danger-soft);border-color:var(--danger);color:var(--danger)}
 body.dark .avatar{background:var(--line-2);color:var(--text)}
 .login-box{width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px 26px}
 .login-box h2{margin:0 0 6px;font-size:17px}.login-box p{margin:0 0 18px;color:var(--muted);font-size:13px}
@@ -235,7 +242,7 @@ WEB_ADMIN_HTML = ("""
 <div class="shell">
 <aside class="side"><div class="brand"><span class="mark">L</span><div>Lite <span>پنل مدیریت</span></div></div>
 <div class="nav-label">مدیریت سامانه</div>
-<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<a href="/admin/toggle-theme" class="theme-toggle"><span class="ic">🌙</span>حالت تیره</a><form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
+<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
 <div class="side-foot">Lite</div>
 </aside>
 <main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><a class="theme-switch" href="/admin/toggle-theme?section=/admin?section={{ section }}"><span class="theme-option" data-theme-option="light">☀️ روشن</span><span class="theme-option" data-theme-option="dark">🌙 تیره</span></a><div class="avatar">A</div><span class="dot"></span> پنل مدیریت</div></div>
@@ -246,7 +253,59 @@ WEB_ADMIN_HTML = ("""
 </body></html>
 """).replace("__CSS__", WEB_ADMIN_CSS).replace("__JS__", WEB_ADMIN_JS)
 
-WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("gateways", "درگاه پرداخت", "💳"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
+WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("gateways", "درگاه پرداخت", "💳"), ("resellers", "نمایندگی", "🏷"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
+
+def sales_last_days(days: int = 7) -> list[dict]:
+    """Approved revenue per day for the mini chart (Persian weekday labels)."""
+    connection = get_db()
+    try:
+        rows = connection.execute(
+            "SELECT date(created_at) AS d, SUM(amount) AS total, COUNT(*) AS cnt "
+            "FROM orders WHERE status='approved' AND created_at >= date('now', ?) GROUP BY d",
+            (f"-{days - 1} days",),
+        ).fetchall()
+    finally:
+        connection.close()
+    by_date = {row["d"]: (row["total"] or 0, row["cnt"]) for row in rows}
+    result = []
+    fa_week = ["دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه", "یکشنبه"]
+    for offset in range(days - 1, -1, -1):
+        import datetime as _dt
+        day = _dt.date.today() - _dt.timedelta(days=offset)
+        total, cnt = by_date.get(day.isoformat(), (0, 0))
+        result.append({"date": day.isoformat(), "label": fa_week[day.weekday()], "total": total, "count": cnt})
+    return result
+
+
+def panel_server_status(timeout: float = 2.5) -> list[dict]:
+    """One liveness probe per active panel; results are honest and cached briefly."""
+    cached = getattr(panel_server_status, "_cache", None)
+    import time as _time
+    if cached and _time.time() - cached[0] < 60:
+        return cached[1]
+    import httpx as _httpx
+    results = []
+    connection = get_db()
+    try:
+        rows = connection.execute(
+            "select name, base_url, active, panel_type from xui_panels order by id"
+        ).fetchall()
+    finally:
+        connection.close()
+    for row in rows:
+        panel = {"name": row["name"], "base_url": row["base_url"], "active": row["active"], "panel_type": row["panel_type"] or "xui"}
+        if not panel["active"]:
+            results.append({"name": panel["name"], "type": panel["panel_type"], "alive": None})
+            continue
+        try:
+            response = _httpx.get(panel["base_url"].rstrip("/") + "/", timeout=timeout, follow_redirects=False)
+            alive = response.status_code < 500
+        except Exception:
+            alive = False
+        results.append({"name": panel["name"], "type": panel.get("panel_type", "xui"), "alive": alive})
+    panel_server_status._cache = (_time.time(), results)
+    return results
+
 
 def web_render(section, title, body, request, flash=None):
     theme = request.cookies.get("lite_theme", "light")
@@ -320,16 +379,24 @@ async def web_runtime_config(request: Request):
     admin_ids = str(form.get("admin_ids") or "").strip()
     password = str(form.get("web_password") or "")
     password_again = str(form.get("web_password_again") or "")
+    support_id = str(form.get("support_id") or "").strip()
+    support_username = str(form.get("support_username") or "").strip().lstrip("@")
     if bot_token and len(bot_token) < 10:
         return RedirectResponse("/admin?section=runtime&flash=" + quote("Bot Token واردشده معتبر نیست."), status_code=303)
     if password or password_again:
         if password != password_again or len(password) < 8:
             return RedirectResponse("/admin?section=runtime&flash=" + quote("رمزها برابر نیستند یا کمتر از ۸ کاراکتر هستند."), status_code=303)
+    if support_id and not support_id.isdigit():
+        return RedirectResponse("/admin?section=runtime&flash=" + quote("آیدی پشتیبان باید فقط عدد باشد."), status_code=303)
     updates = {}
     if bot_token:
         updates["BOT_TOKEN"] = bot_token
     if admin_ids:
         updates["ADMIN_IDS"] = admin_ids
+    if support_id:
+        updates["SUPPORT_ID"] = support_id
+    if support_username:
+        updates["SUPPORT_USERNAME"] = support_username
     if password:
         updates["WEB_ADMIN_PASSWORD"] = password
         # Every existing session knew the old password; all of them must die.
@@ -632,6 +699,10 @@ async def web_admin(request: Request):
     if not web_guard(request): return web_login_page()
     section=request.query_params.get("section","dashboard")
     connection=get_db()
+    sales = sales_last_days()
+    sales_max = max((d["total"] for d in sales), default=0)
+    sales_week_total = sum(d["total"] for d in sales)
+    servers = panel_server_status()
     stats={"users":connection.execute("select count(*) from users").fetchone()[0],"products":connection.execute("select count(*) from products where active=1 and category_id is not null").fetchone()[0],"panels":connection.execute("select count(*) from xui_panels where active=1").fetchone()[0],"orders":connection.execute("select count(*) from orders where status='approved'").fetchone()[0]}
     if section=="backups":
         # The backup manager has its own page/routes; redirect there.
@@ -659,8 +730,35 @@ async def web_admin(request: Request):
         masked_token = "تنظیم شده (مخفی)" if env_values.get("BOT_TOKEN") else "تنظیم نشده"
         masked_password = "تنظیم شده (مخفی)" if env_values.get("WEB_ADMIN_PASSWORD") else "تنظیم نشده"
         masked_ids = "تنظیم شده (مخفی)" if env_values.get("ADMIN_IDS") else "تنظیم نشده"
-        body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password)
+        body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><h2 style='margin-top:18px'>پشتیبانی</h2><p class='muted'>شناسه‌ای که با دکمه‌ی «🆘 پشتیبانی» به کاربران نمایش داده می‌شود. یکی از دو مقدار کافی است؛ username اولویت دارد.</p><div class='field'><label>آیدی عددی تلگرام پشتیبان (SUPPORT_ID)</label><input name='support_id' inputmode='numeric' placeholder='مثلاً 6680008324' value='{{ support_id }}'></div><div class='field'><label>یوزرنیم پشتیبان (SUPPORT_USERNAME، بدون @)</label><input name='support_username' placeholder='مثلاً mahdi_support' value='{{ support_username }}'></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"))
         title="کنترل Bot و تنظیمات"
+    elif section=="resellers":
+        connection = get_db()
+        try:
+            rows = connection.execute("SELECT id, telegram_id, discount_percent, note, active FROM resellers ORDER BY id DESC").fetchall()
+        finally:
+            connection.close()
+        resellers = [dict(r) for r in rows]
+        body = _JINJA.from_string("""
+<div class='card'><h2>🏷 نمایندگان فروش</h2><p class='muted'>نماینده موقع خرید، قیمت را با تخفیف درصدی می‌بیند — هم در ربات و هم در فاکتور. تخفیف بین ۰ تا ۱۰۰ است.</p>
+<table class='table'><thead><tr><th>آیدی تلگرام</th><th>تخفیف</th><th>یادداشت</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
+{% for r in resellers %}
+<tr><td><code>{{ r.telegram_id }}</code></td><td>{{ r.discount_percent }}٪</td><td>{{ r.note or '—' }}</td><td>{% if r.active %}<span class='pill ok'>فعال</span>{% else %}<span class='pill'>خاموش</span>{% endif %}</td>
+<td><form method='post' action='/admin/reseller/{{ r.id }}/toggle' style='display:inline'><button class='btn secondary'>{% if r.active %}خاموش کن{% else %}روشن کن{% endif %}</button></form>
+<form method='post' action='/admin/reseller/{{ r.id }}/delete' style='display:inline'><button class='btn danger'>حذف</button></form></td></tr>
+{% else %}
+<tr><td colspan='5' class='muted'>هنوز نماینده‌ای ثبت نشده است.</td></tr>
+{% endfor %}
+</tbody></table>
+<h3 style='margin-top:16px'>افزودن نماینده</h3>
+<form method='post' action='/admin/reseller/new'>
+<div class='field'><label>آیدی عددی تلگرام</label><input name='telegram_id' inputmode='numeric' required></div>
+<div class='field'><label>درصد تخفیف (۰ تا ۱۰۰)</label><input name='discount_percent' inputmode='numeric' value='10' required></div>
+<div class='field'><label>یادداشت (اختیاری)</label><input name='note'></div>
+<button class='btn primary'>افزودن</button>
+</form></div>
+""").render(resellers=resellers)
+        title = "نمایندگان فروش"
     elif section=="gateways":
         card_number, card_owner = card_details()
         connection = get_db()
@@ -722,7 +820,7 @@ async def web_admin(request: Request):
         layout=get_home_layout()
         rows=home_layout_rows(layout)
         body=_JINJA.from_string("""<div class='card'><h2>چیدمان دکمه‌های ربات</h2><p class='muted'>هر ردیف را جداگانه می‌بینی. دکمه‌ها را بکش و دقیقاً در جای دلخواه همان ردیف یا بین ردیف‌ها رها کن.</p><form method='post' action='/admin/home-layout' onsubmit="document.getElementById('rows').value=[...document.querySelectorAll('.layout-row')].map(function(row){return [...row.querySelectorAll('.layout-btn')].map(function(x){return x.dataset.key}).join(',')}).filter(Boolean).join('|')"><div id='layout' class='layout-list'>{% for row in rows %}<div class='layout-row' data-row><div class='row-label'>ردیف {{loop.index}}</div>{% for key in row %}<button type='button' class='layout-btn' draggable='true' data-key='{{key}}'>{{labels[key]}} <span class='handle'>↕</span></button>{% endfor %}</div>{% endfor %}</div><input type='hidden' id='rows' name='rows'><div class='field' style='max-width:220px'><label>تعداد ستون پیش‌فرض</label><select name='columns'><option value='1' {% if columns==1 %}selected{% endif %}>۱</option><option value='2' {% if columns==2 %}selected{% endif %}>۲</option><option value='3' {% if columns==3 %}selected{% endif %}>۳</option></select></div><div class='form-actions' style='margin-top:14px'><button class='btn'>ذخیره جایگذاری</button></div></form></div>""").render(rows=rows, labels=HOME_BUTTONS, columns=layout['columns']); title="جایگذاری دکمه‌های Bot"
-    else: body=_JINJA.from_string("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 پنل‌ها</a><a href='/admin?section=products'>🛍 محصولات</a><a href='/admin?section=users'>👥 کاربران</a></div></div><div class='card'><h2>وضعیت</h2><p class='muted'>همه محصولات از پنل‌های متصل ساخته و به‌صورت خودکار تحویل می‌شوند..</p></div>""").render(stats=stats); title="نمای کلی"
+    else: body=_JINJA.from_string("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 پنل‌ها</a><a href='/admin?section=products'>🛍 محصولات</a><a href='/admin?section=users'>👥 کاربران</a></div></div><div class='card'><h2>فروش ۷ روز اخیر</h2>{% if sales_max > 0 %}<div class='spark'>{% for d in sales %}<div class='spark-col' title='{{ d.date }}: {{ d.total }} تومان ({{ d.count }} سفارش)'><div class='spark-bar' style='height: {{ (d.total / sales_max * 100) | round(0, 'floor') | int }}%'></div><small>{{ d.label }}</small></div>{% endfor %}</div><p class='muted'>مجموع هفته: {{ sales_week_total }} تومان</p>{% else %}<p class='muted'>هنوز فروشی در این هفته ثبت نشده است.</p>{% endif %}</div><div class='card'><h2>وضعیت سرورها</h2>{% if servers %}<table class='table'><thead><tr><th>سرور</th><th>نوع</th><th>وضعیت</th></tr></thead><tbody>{% for sv in servers %}<tr><td>{{ sv.name }}</td><td><span class='pill'>{{ {'xui':'3x-ui','pasarguard':'پاسارگارد'}[sv.type] if sv.type in ['xui','pasarguard'] else sv.type }}</span></td><td>{% if sv.alive is none %}<span class='pill'>غیرفعال</span>{% elif sv.alive %}<span class='pill ok'>متصل</span>{% else %}<span class='pill bad'>قطع</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% else %}<p class='muted'>هنوز پنلی اضافه نشده است.</p>{% endif %}</div>""").render(stats=stats, sales=sales, sales_max=sales_max, sales_week_total=sales_week_total, servers=servers); title="نمای کلی"
     connection.close(); return web_render(section,title,body,request)
 
 @app.post("/admin/login")
@@ -1078,6 +1176,76 @@ def web_toggle_theme(request: Request):
     return response
 
 
+@app.post("/admin/runtime/support")
+async def web_runtime_support(request: Request):
+    """Save the support identity shown behind the Telegram support button."""
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    support_id = str(form.get("support_id") or "").strip()
+    support_username = str(form.get("support_username") or "").strip().lstrip("@")
+    if support_id and not support_id.isdigit():
+        return RedirectResponse("/admin?section=runtime&flash=" + quote("آیدی پشتیبان باید فقط عدد باشد."), status_code=303)
+    updates = {}
+    if support_id:
+        updates["SUPPORT_ID"] = support_id
+    if support_username:
+        updates["SUPPORT_USERNAME"] = support_username
+    if not updates:
+        return RedirectResponse("/admin?section=runtime&flash=" + quote("چیزی برای ذخیره وارد نشده است."), status_code=303)
+    try:
+        update_env_file(ENV_FILE, updates)
+    except (ValueError, OSError):
+        return RedirectResponse("/admin?section=runtime&flash=" + quote("ذخیره‌سازی ناموفق بود."), status_code=303)
+    load_dotenv(ENV_FILE, override=True)
+    return RedirectResponse("/admin?section=runtime&flash=" + quote("شناسه پشتیبانی ذخیره شد."), status_code=303)
+
+
+@app.post("/admin/reseller/new")
+async def web_reseller_new(request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    telegram_id = str(form.get("telegram_id") or "").strip()
+    note = str(form.get("note") or "").strip() or None
+    if not telegram_id.isdigit():
+        return RedirectResponse("/admin?section=resellers&flash=" + quote("آیدی باید عدد باشد."), status_code=303)
+    try:
+        discount = int(str(form.get("discount_percent") or "0"))
+    except ValueError:
+        return RedirectResponse("/admin?section=resellers&flash=" + quote("درصد تخفیف باید عدد باشد."), status_code=303)
+    if not 0 <= discount <= 100:
+        return RedirectResponse("/admin?section=resellers&flash=" + quote("درصد تخفیف باید بین ۰ تا ۱۰۰ باشد."), status_code=303)
+    add_reseller(int(telegram_id), discount_percent=discount, note=note)
+    return RedirectResponse("/admin?section=resellers&flash=" + quote("نماینده ذخیره شد."), status_code=303)
+
+
+@app.post("/admin/reseller/{reseller_id}/toggle")
+async def web_reseller_toggle(reseller_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    connection = get_db()
+    try:
+        connection.execute("UPDATE resellers SET active = CASE active WHEN 1 THEN 0 ELSE 1 END WHERE id = ?", (reseller_id,))
+        connection.commit()
+    finally:
+        connection.close()
+    return RedirectResponse("/admin?section=resellers&flash=" + quote("وضعیت نماینده عوض شد."), status_code=303)
+
+
+@app.post("/admin/reseller/{reseller_id}/delete")
+async def web_reseller_delete(reseller_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    connection = get_db()
+    try:
+        connection.execute("DELETE FROM resellers WHERE id = ?", (reseller_id,))
+        connection.commit()
+    finally:
+        connection.close()
+    return RedirectResponse("/admin?section=resellers&flash=" + quote("نماینده حذف شد."), status_code=303)
+
+
 @app.post("/admin/gateways/card")
 async def web_gateways_card(request: Request):
     """Edit the card-to-card receipt details."""
@@ -1209,6 +1377,12 @@ def card_details() -> tuple[str, str]:
 
 SUPPORT_USERNAME = os.getenv(
     "SUPPORT_USERNAME",
+    "",
+).strip()
+
+
+SUPPORT_ID = os.getenv(
+    "SUPPORT_ID",
     "",
 ).strip()
 
@@ -3016,7 +3190,15 @@ def product_button_label(name: str, price: float, panel: bool = False) -> str:
     return "\u200f" + name_seg + " | " + price_seg
 
 
-def products_keyboard():
+def reseller_price_note(telegram_id: int, base_price: float) -> str | None:
+    """A one-line note shown to resellers at the buy screen; None for others."""
+    discount = reseller_discount(telegram_id)
+    if not discount:
+        return None
+    return f"🏷 تخفیف نمایندگی {fa_price(discount)}٪ اعمال شد."
+
+
+def products_keyboard(user_id: int | None = None):
     buttons = []
 
     products = get_products()
@@ -3029,6 +3211,9 @@ def products_keyboard():
         if show_headers:
             buttons.append([InlineKeyboardButton(text=f"📁 {category_name}", callback_data="noop")])
         for product in category_products:
+            if user_id:
+                product = dict(product)
+                product["price"] = price_for_user(user_id, product["price"])
             buttons.append([
                 InlineKeyboardButton(
                     text=product_button_label(product["name"], product["price"]),
@@ -8489,7 +8674,7 @@ async def buy_start(
 
     await message.answer(
         "🛒 محصول موردنظر را انتخاب کن:",
-        reply_markup=products_keyboard(),
+        reply_markup=products_keyboard(user_id=message.from_user.id),
     )
 
 
@@ -8510,7 +8695,9 @@ async def buy_product_by_id(message: Message, product):
 
     user = get_user(message.from_user.id)
     balance = float(user["balance"]) if user else 0.0
-    affordable = balance >= float(product["price"])
+    final_price = price_for_user(message.from_user.id, float(product["price"]))
+    affordable = balance >= final_price
+    discount_note = reseller_price_note(message.from_user.id, float(product["price"]))
 
     await message.answer(
         "🛍 <b>روش پرداخت را انتخاب کن</b>\n\n"
@@ -8521,8 +8708,9 @@ async def buy_product_by_id(message: Message, product):
         f"📊 حجم: "
         f"<b>{product['volume_gb']} GB</b>\n"
         f"💰 مبلغ قابل پرداخت: "
-        f"<b>{product['price']:,.0f}</b> تومان\n\n"
-        f"👛 موجودی کیف پول شما: "
+        f"<b>{final_price:,.0f}</b> تومان\n"
+        + (f"{html.escape(discount_note)}\n" if discount_note else "")
+        + f"\n👛 موجودی کیف پول شما: "
         f"<b>{balance:,.0f}</b> تومان",
         reply_markup=buy_payment_method_keyboard(order["id"], wallet_ok=affordable),
         parse_mode="HTML",
@@ -9531,12 +9719,13 @@ async def tutorial_client_callback(
 async def support_handler(
     message: Message,
 ):
-    if SUPPORT_USERNAME:
-        link = f"https://t.me/{SUPPORT_USERNAME.lstrip('@')}"
+    support_label = SUPPORT_USERNAME or SUPPORT_ID
+    if support_label:
+        link = f"https://t.me/{support_label.lstrip('@')}"
         await message.answer(
             "🆘 <b>پشتیبانی</b>\n\n"
             "برای پشتیبانی به این پیام مستقیم بده:\n"
-            f'<a href="{html.escape(link)}">{html.escape(SUPPORT_USERNAME)}</a>',
+            f'<a href="{html.escape(link)}">{html.escape(support_label)}</a>',
             reply_markup=get_main_keyboard(),
             parse_mode="HTML",
             disable_web_page_preview=True,

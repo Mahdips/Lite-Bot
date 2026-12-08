@@ -8,7 +8,7 @@ from pathlib import Path
 
 SERVICE_NAMES = {"bot": "litebot", "web": "litebot-web"}
 ALLOWED_ACTIONS = {"start", "stop", "restart", "remove", "status"}
-ALLOWED_CONFIG_KEYS = {"BOT_TOKEN", "ADMIN_IDS", "WEB_ADMIN_PASSWORD", "CARD_NUMBER", "CARD_OWNER"}
+ALLOWED_CONFIG_KEYS = {"BOT_TOKEN", "ADMIN_IDS", "WEB_ADMIN_PASSWORD", "CARD_NUMBER", "CARD_OWNER", "SUPPORT_ID", "SUPPORT_USERNAME"}
 
 
 def _dotenv_quote(value: str) -> str:
