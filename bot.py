@@ -1060,6 +1060,11 @@ if AUTO_APPROVE_MINUTES < 1:
 # any photo gets a subscription once the timer runs out.
 AUTO_APPROVE_UNREVIEWED = os.getenv("AUTO_APPROVE_UNREVIEWED", "0").strip().lower() in ("1", "true", "yes", "on")
 
+# An order in 'provisioning' is between two panel calls. If the process dies
+# there, nothing would ever touch it again: admins cannot act on that status
+# and the worker only looked at pending_admin.
+PROVISIONING_STALE_MINUTES = max(1, int(os.getenv("PROVISIONING_STALE_MINUTES", "15") or 15))
+
 
 REQUIRED_CHANNEL = os.getenv(
     "REQUIRED_CHANNEL",
@@ -1964,6 +1969,25 @@ def is_admin(user_id: int) -> bool:
         user_id in ADMIN_IDS
         or user_id in _extra_admin_ids_cache
     )
+
+
+def admin_ids_for_notifications() -> list[int]:
+    """Every admin: the ones from .env plus the ones added in the bot.
+
+    Admins added through 🛡 ادمین‌ها must receive receipts, top-ups, backups and
+    worker notices exactly like the env admins: they pass is_admin() and are
+    expected to moderate.
+    """
+    return sorted(ADMIN_IDS | _extra_admin_ids_cache)
+
+
+async def notify_admins(message: str, parse_mode: str | None = None, keyboard=None) -> None:
+    """Send a text notice to every admin; one unreachable admin never blocks the rest."""
+    for admin_id in admin_ids_for_notifications():
+        try:
+            await bot.send_message(admin_id, message, parse_mode=parse_mode, reply_markup=keyboard) if keyboard else await bot.send_message(admin_id, message, parse_mode=parse_mode)
+        except Exception as error:
+            print(f"Could not reach admin {admin_id}: {error}", flush=True)
 
 
 def is_super_admin(user_id: int) -> bool:
@@ -4083,16 +4107,33 @@ async def remove_orphan_client(client, email: str) -> None:
         print(f"Could not remove panel client {email!r} after a failed provisioning step: {cleanup_error}", flush=True)
 
 
-def save_trial_claim(telegram_id: int, config: str):
+def save_trial_claim(telegram_id: int, config: str) -> bool:
+    """Reserve the trial atomically.
+
+    Returns False when the row already exists, so two racing taps can never
+    both pass the has_claimed_trial() pre-check and both provision.
+    """
     connection = get_db()
     try:
         connection.execute(
-            "INSERT INTO trial_claims (telegram_id, config, claimed_at) VALUES (?, ?, ?)",
+            "INSERT INTO trial_claims (telegram_id, config, claimed_at, status) VALUES (?, ?, ?, 'active')",
             (telegram_id, config, now_text()),
         )
         connection.commit()
+        return True
     except sqlite3.IntegrityError:
         connection.rollback()
+        return False
+    finally:
+        connection.close()
+
+
+def release_trial_claim(telegram_id: int) -> None:
+    """Undo a reservation whose provisioning or delivery failed."""
+    connection = get_db()
+    try:
+        connection.execute("DELETE FROM trial_claims WHERE telegram_id = ?", (telegram_id,))
+        connection.commit()
     finally:
         connection.close()
 
@@ -4353,6 +4394,32 @@ def get_latest_waiting_order(
 
     connection.close()
     return order
+
+
+def requeue_stale_provisioning_orders() -> int:
+    """Hand orders stuck in 'provisioning' back to the admin queue.
+
+    A crash or restart between the two panel calls leaves the order in
+    'provisioning' forever: approve/reject/cancel all refuse that status and
+    the user cannot start a new order. Anything older than
+    PROVISIONING_STALE_MINUTES is treated as abandoned.
+    """
+    cutoff = (datetime.now() - timedelta(minutes=PROVISIONING_STALE_MINUTES)).isoformat(timespec="seconds")
+    connection = get_db()
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE orders
+            SET status = 'pending_admin'
+            WHERE status = 'provisioning'
+              AND approved_at IS NOT NULL AND approved_at <= ?
+            """,
+            (cutoff,),
+        )
+        connection.commit()
+        return cursor.rowcount
+    finally:
+        connection.close()
 
 
 def _rows_past_deadline(table: str):
@@ -5313,7 +5380,7 @@ async def send_order_to_admins(
         f"<code>{order['expires_at']}</code>"
     )
 
-    for admin_id in ADMIN_IDS:
+    for admin_id in admin_ids_for_notifications():
         try:
             if (
                 order["proof_type"] == "photo"
@@ -5412,7 +5479,7 @@ async def send_backup_to_admins(caption: str):
             error,
         )
 
-        for admin_id in ADMIN_IDS:
+        for admin_id in admin_ids_for_notifications():
             try:
                 await bot.send_message(
                     admin_id,
@@ -5431,7 +5498,7 @@ async def send_backup_to_admins(caption: str):
         int(backup_path.stat().st_size / 1024),
     )
 
-    for admin_id in ADMIN_IDS:
+    for admin_id in admin_ids_for_notifications():
         try:
             await bot.send_document(
                 chat_id=admin_id,
@@ -5468,6 +5535,12 @@ async def backup_worker():
 async def auto_approve_worker():
     while True:
         try:
+            requeued = requeue_stale_provisioning_orders()
+            if requeued:
+                print(f"Requeued {requeued} stuck provisioning order(s) for admin review.", flush=True)
+                await notify_admins(
+                    f"♻️ {requeued} سفارش که موقع ساخت در پنل گیر کرده بود، دوباره به صف بررسی ادمین برگشت.",
+                )
             expired_orders = get_expired_orders()
 
             for item in expired_orders:
@@ -5511,7 +5584,7 @@ async def auto_approve_worker():
                         error,
                     )
 
-                for admin_id in ADMIN_IDS:
+                for admin_id in admin_ids_for_notifications():
                     try:
                         await bot.send_message(
                             admin_id,
@@ -5555,7 +5628,7 @@ async def auto_approve_worker():
                         error,
                     )
 
-                for admin_id in ADMIN_IDS:
+                for admin_id in admin_ids_for_notifications():
                     try:
                         await bot.send_message(
                             admin_id,
@@ -8074,31 +8147,70 @@ async def free_trial_handler(
         return
 
     trial_settings = get_trial_settings()
+    panel_trial_failed = False
     if trial_settings and trial_settings["category_id"] and trial_settings["active"]:
         category = get_category_with_panel(trial_settings["category_id"])
         if category:
+            # Reserve the single trial first: the INSERT is atomic, so racing
+            # taps cannot both provision. Provisioning and delivery undo the
+            # reservation if they fail, so a broken delivery never burns it.
+            if not save_trial_claim(message.from_user.id, "reserving"):
+                await message.answer(
+                    "⛔ شما قبلاً از تست رایگان استفاده کرده‌اید.",
+                    reply_markup=get_main_keyboard(),
+                )
+                return
+            email = f"trial_{message.from_user.id}_{secrets.token_hex(3)}"
             try:
                 result = await provision_xui_subscription(
                     dict(category),
-                    email=make_client_name_for_user(message.from_user.id, f"trial{int(time.time())}", prefix="trial"),
+                    email=email,
                     days=int(trial_settings["duration_days"] or 1),
                     volume_gb=float(trial_settings["volume_gb"] or 1),
                     telegram_id=message.from_user.id,
                 )
                 links = result["links"]
-                if links:
-                    save_trial_claim(message.from_user.id, "\n".join(links))
-                    await send_subscription_to_user(
-                        message.from_user.id,
-                        title="🎁 تست رایگان شما فعال شد!",
-                        links=links,
-                        product_name="تست رایگان",
-                        duration_days=int(trial_settings["duration_days"] or 1),
-                        volume_gb=float(trial_settings["volume_gb"] or 1),
-                    )
-                    return
+                if not links:
+                    raise XUIError("پنل لینکی برنگرداند.")
+                await send_subscription_to_user(
+                    message.from_user.id,
+                    title="🎁 تست رایگان شما فعال شد!",
+                    links=links,
+                    product_name="تست رایگان",
+                    duration_days=int(trial_settings["duration_days"] or 1),
+                    volume_gb=float(trial_settings["volume_gb"] or 1),
+                )
+                connection = get_db()
+                try:
+                    connection.execute("UPDATE trial_claims SET config = ? WHERE telegram_id = ?", ("\n".join(links), message.from_user.id))
+                    connection.commit()
+                finally:
+                    connection.close()
+                return
             except Exception as error:
-                print("خطا در ساخت تست پنلی:", error)
+                # The panel client may already exist at this point (the failure can
+                # be in reading it back or delivering the link). Remember it: the
+                # fallback below must not create a second subscription, and the
+                # reservation is only released when nothing was provisioned.
+                print("خطا در ساخت تست پنلی:", error, flush=True)
+                result = locals().get("result")
+                # Undo everything so the user can simply try again: the claim
+                # is released and the just-created panel user is removed. A
+                # broken delivery must never burn the one trial a user gets,
+                # and the manual-stock fallback must not double-provision.
+                release_trial_claim(message.from_user.id)
+                panel_trial_failed = True
+                try:
+                    await remove_orphan_client(panel_client(dict(category)), email)
+                except Exception as cleanup_error:
+                    print("خطا در پاک‌سازی کاربر تست:", cleanup_error, flush=True)
+
+    if panel_trial_failed:
+        await message.answer(
+            "😔 ساخت تست رایگان در این لحظه ممکن نشد. چند لحظه بعد دوباره امتحان کن.",
+            reply_markup=get_main_keyboard(),
+        )
+        return
 
     if get_trial_stock() <= 0:
         await message.answer(
@@ -9096,7 +9208,7 @@ async def send_topup_to_admins(topup_id: int):
         f"<code>{topup['expires_at']}</code>"
     )
 
-    for admin_id in ADMIN_IDS:
+    for admin_id in admin_ids_for_notifications():
         try:
             if (
                 topup["proof_type"] == "photo"
@@ -9519,7 +9631,7 @@ async def main():
                 "<code>sudo litebot-menu</code>\n\n"
                 "⚙️ تنظیمات از داخل وب‌پنل در بخش «کنترل Bot و تنظیمات» قابل تغییر است."
             )
-            for admin_id in ADMIN_IDS:
+            for admin_id in admin_ids_for_notifications():
                 try:
                     await bot.send_message(admin_id, message, parse_mode="HTML")
                 except Exception as error:
