@@ -2678,6 +2678,29 @@ class UserStates(StatesGroup):
 # کیبوردها
 # =========================================================
 
+def trial_available() -> bool:
+    """Whether the free-trial button is worth showing.
+
+    Self-contained on purpose: it runs at import time (the default keyboard is
+    built here), long before the DB helpers above it are defined. It also
+    tolerates a database that has no tables yet.
+    """
+    try:
+        connection = get_db()
+        row = connection.execute(
+            """
+            SELECT ts.active, ts.category_id, c.id
+            FROM trial_settings ts
+            LEFT JOIN categories c ON c.id = ts.category_id AND c.active = 1
+            WHERE ts.id = 1
+            """
+        ).fetchone()
+        connection.close()
+    except sqlite3.Error:
+        return False
+    return bool(row and row["active"] and row["category_id"] and row["id"])
+
+
 HOME_BUTTONS = {
     "trial": "🎁 تست رایگان",
     "buy": "🛒 خرید اشتراک",
@@ -2729,10 +2752,14 @@ def get_home_layout():
 
 def get_main_keyboard():
     layout = get_home_layout()
+    # The trial button is only offered while a trial can actually be given;
+    # pressing it otherwise was a dead end ("existing trial finished").
+    visible = {key: text for key, text in HOME_BUTTONS.items() if key != "trial" or trial_available()}
     rows = [
-        [KeyboardButton(text=HOME_BUTTONS[key]) for key in row]
+        [KeyboardButton(text=visible[key]) for key in row if key in visible]
         for row in home_layout_rows(layout)
     ]
+    rows = [row for row in rows if row]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
@@ -2799,8 +2826,10 @@ def products_keyboard():
     for product in products:
         grouped.setdefault(product['category_name'] or 'محصولات دستی', []).append(product)
 
+    show_headers = len(grouped) > 1
     for category_name, category_products in grouped.items():
-        buttons.append([InlineKeyboardButton(text=f"📁 {category_name}", callback_data="noop")])
+        if show_headers:
+            buttons.append([InlineKeyboardButton(text=f"📁 {category_name}", callback_data="noop")])
         for product in category_products:
             buttons.append([
                 InlineKeyboardButton(
@@ -3015,35 +3044,172 @@ def users_list_keyboard(page: int = 0):
     return InlineKeyboardMarkup(inline_keyboard=buttons), total
 
 
-def buy_payment_method_keyboard(order_id: int):
+def buy_payment_method_keyboard(order_id: int, wallet_ok: bool = True):
+    """Payment options; the wallet button only shows when it can actually pay."""
+    rows = []
+    if wallet_ok:
+        rows.append([
+            InlineKeyboardButton(
+                text="👛 پرداخت با کیف پول",
+                callback_data=(f"pay_wallet:{order_id}"),
+            ),
+        ])
+    rows.append([
+        InlineKeyboardButton(
+            text="💳 پرداخت کارت‌به‌کارت",
+            callback_data=(f"pay_card:{order_id}"),
+        ),
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            text="➕ شارژ کیف پول",
+            callback_data="topup_start",
+        ),
+    ])
+    rows.append([
+        InlineKeyboardButton(
+            text="❌ لغو سفارش",
+            callback_data=(f"cancel_order:{order_id}"),
+        ),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_order_keyboard(order_id: int):
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="👛 پرداخت با کیف پول",
+                    text="✅ تأیید پرداخت",
                     callback_data=(
-                        f"pay_wallet:{order_id}"
+                        f"approve_order:{order_id}"
+                    ),
+                ),
+                InlineKeyboardButton(
+                    text="❌ رد پرداخت",
+                    callback_data=(
+                        f"reject_order:{order_id}"
+                    ),
+                ),
+            ]
+        ]
+    )
+
+
+USERS_PER_PAGE = 8
+
+
+def user_management_keyboard(telegram_id: int, page: int = 0):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="➕ افزایش موجودی",
+                    callback_data=(
+                        f"balance_add:{telegram_id}"
+                    ),
+                ),
+                InlineKeyboardButton(
+                    text="➖ کاهش موجودی",
+                    callback_data=(
+                        f"balance_sub:{telegram_id}"
                     ),
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="💳 پرداخت کارت‌به‌کارت",
+                    text="♻️ ریست اکانت تست",
                     callback_data=(
-                        f"pay_card:{order_id}"
+                        f"reset_trial:{telegram_id}"
                     ),
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="❌ لغو سفارش",
-                    callback_data=(
-                        f"cancel_order:{order_id}"
-                    ),
-                )
+                    text="🔙 بازگشت به لیست",
+                    callback_data=f"users_list:{page}",
+                ),
+                InlineKeyboardButton(
+                    text="❌ بستن",
+                    callback_data="close_message",
+                ),
             ],
         ]
     )
+
+
+def users_list_keyboard(page: int = 0):
+    page_users = get_users(limit=USERS_PER_PAGE, offset=max(0, page) * USERS_PER_PAGE)
+    total = count_users()
+
+    buttons = []
+
+    for user in page_users:
+        display_name = (
+            user["first_name"]
+            or (
+                "@" + user["username"]
+                if user["username"]
+                else "بدون نام"
+            )
+        )
+
+        label = f"{display_name} | {user['telegram_id']}"
+
+        if len(label) > 55:
+            label = label[:52] + "…"
+
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=(
+                        f"user_view:{user['telegram_id']}:{page}"
+                    ),
+                )
+            ]
+        )
+
+    nav_row = []
+
+    if page > 0:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="◀️ قبلی",
+                callback_data=f"users_list:{page - 1}",
+            )
+        )
+
+    if (max(0, page) + 1) * USERS_PER_PAGE < total:
+        nav_row.append(
+            InlineKeyboardButton(
+                text="بعدی ▶️",
+                callback_data=f"users_list:{page + 1}",
+            )
+        )
+
+    if nav_row:
+        buttons.append(nav_row)
+
+    buttons.append(
+        [
+            InlineKeyboardButton(
+                text="🔍 جستجو با آیدی",
+                callback_data="users_search",
+            )
+        ]
+    )
+
+    buttons.append(
+        [
+            InlineKeyboardButton(
+                text="❌ بستن",
+                callback_data="close_message",
+            )
+        ]
+    )
+
+    return InlineKeyboardMarkup(inline_keyboard=buttons), total
 
 
 def account_panel_keyboard():
@@ -7987,6 +8153,10 @@ async def buy_start(
         )
         return
 
+    if len(products) == 1:
+        await buy_product_by_id(message, products[0])
+        return
+
     await message.answer(
         "🛒 محصول موردنظر را انتخاب کن:",
         reply_markup=products_keyboard(),
@@ -7994,6 +8164,41 @@ async def buy_start(
 
 
 @dp.callback_query(F.data.startswith("buy:"))
+async def buy_product_by_id(message: Message, product):
+    """Open the payment step (shared by the product list and the single-product shortcut)."""
+    order, error = create_order(
+        telegram_id=message.from_user.id,
+        product_id=product["id"],
+    )
+
+    if error:
+        await message.answer(
+            error,
+            reply_markup=get_main_keyboard(),
+        )
+        return
+
+    user = get_user(message.from_user.id)
+    balance = float(user["balance"]) if user else 0.0
+    affordable = balance >= float(product["price"])
+
+    await message.answer(
+        "🛍 <b>روش پرداخت را انتخاب کن</b>\n\n"
+        f"📦 محصول: "
+        f"<b>{html.escape(product['name'])}</b>\n"
+        f"⏳ مدت: "
+        f"<b>{product['duration_days']}</b> روز\n"
+        f"📊 حجم: "
+        f"<b>{product['volume_gb']} GB</b>\n"
+        f"💰 مبلغ قابل پرداخت: "
+        f"<b>{product['price']:,.0f}</b> تومان\n\n"
+        f"👛 موجودی کیف پول شما: "
+        f"<b>{balance:,.0f}</b> تومان",
+        reply_markup=buy_payment_method_keyboard(order["id"], wallet_ok=affordable),
+        parse_mode="HTML",
+    )
+
+
 async def buy_product_callback(
     callback: CallbackQuery,
 ):
@@ -8019,39 +8224,7 @@ async def buy_product_callback(
         )
         return
 
-    order, error = create_order(
-        telegram_id=callback.from_user.id,
-        product_id=product_id,
-    )
-
-    if error:
-        await callback.answer(
-            error,
-            show_alert=True,
-        )
-        return
-
-    user = get_user(callback.from_user.id)
-    balance = float(user["balance"]) if user else 0.0
-
-    await callback.message.answer(
-        "🛍 <b>روش پرداخت را انتخاب کن</b>\n\n"
-        f"📦 محصول: "
-        f"<b>{html.escape(product['name'])}</b>\n"
-        f"⏳ مدت: "
-        f"<b>{product['duration_days']}</b> روز\n"
-        f"📊 حجم: "
-        f"<b>{product['volume_gb']} GB</b>\n"
-        f"💰 مبلغ قابل پرداخت: "
-        f"<b>{product['price']:,.0f}</b> تومان\n\n"
-        f"👛 موجودی کیف پول شما: "
-        f"<b>{balance:,.0f}</b> تومان",
-        reply_markup=buy_payment_method_keyboard(
-            order["id"]
-        ),
-        parse_mode="HTML",
-    )
-
+    await buy_product_by_id(callback.message, product)
     await callback.answer()
 
 
@@ -8374,7 +8547,9 @@ async def send_receipt_callback(
         "📤 <b>حالا رسید پرداخت را ارسال کن.</b>\n\n"
         "می‌توانی عکس رسید کارت‌به‌کارت را بفرستی.\n"
         "اگر عکس نداری، متن رسید شامل مبلغ، "
-        "زمان واریز و چهار رقم آخر کارت را ارسال کن.",
+        "زمان واریز و چهار رقم آخر کارت را ارسال کن.\n"
+        "برای انصراف، «❌ لغو» را بفرست.",
+        reply_markup=cancel_keyboard,
         parse_mode="HTML",
     )
 
@@ -9174,7 +9349,9 @@ async def send_topup_receipt_callback(
         "📤 <b>حالا رسید پرداخت را ارسال کن.</b>\n\n"
         "می‌توانی عکس رسید کارت‌به‌کارت را بفرستی.\n"
         "اگر عکس نداری، متن رسید شامل مبلغ، "
-        "زمان واریز و چهار رقم آخر کارت را ارسال کن.",
+        "زمان واریز و چهار رقم آخر کارت را ارسال کن.\n"
+        "برای انصراف، «❌ لغو» را بفرست.",
+        reply_markup=cancel_keyboard,
         parse_mode="HTML",
     )
 
