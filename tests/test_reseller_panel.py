@@ -142,6 +142,28 @@ def test_runtime_saves_the_reseller_text(client):
     assert bot.reseller_panel_text() == "متن آزمایشی پنل نمایندگی."
 
 
+def test_every_dp_handler_is_an_async_function_taking_an_event():
+    """A plain helper defined under @dp.message crashed real handlers (user
+    reported: the support button answered nothing). Guards against repeats."""
+    import ast as _ast
+    tree = _ast.parse(open(bot.__file__, encoding="utf-8").read())
+    problems = []
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.FunctionDef) and not isinstance(node, _ast.AsyncFunctionDef):
+            continue
+        decorated = [d for d in node.decorator_list if isinstance(d, _ast.Call)
+                     and isinstance(d.func, _ast.Attribute) and d.func.attr == "message"
+                     and getattr(d.func.value, "id", "") == "dp"]
+        if not decorated:
+            continue
+        if not isinstance(node, _ast.AsyncFunctionDef):
+            problems.append(f"{node.name} is sync")
+        args = [a.arg for a in node.args.args]
+        if not any(a in args for a in ("message", "callback", "callback_query", "event")):
+            problems.append(f"{node.name} takes no event arg")
+    assert problems == [], problems
+
+
 def test_web_nav_has_no_reseller_crud_section(client):
     html = client.get("/admin?section=dashboard").text
     assert 'section=resellers"' not in html

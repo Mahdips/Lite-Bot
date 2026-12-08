@@ -9724,7 +9724,6 @@ async def reseller_panel_handler(message: Message):
     )
 
 
-@dp.message(F.text == "🆘 پشتیبانی")
 def support_identity() -> str:
     """The identity behind the support button, read live from the env."""
     username = os.getenv("SUPPORT_USERNAME", "").strip()
@@ -9732,6 +9731,7 @@ def support_identity() -> str:
     return username or support_id
 
 
+@dp.message(F.text == "🆘 پشتیبانی")
 async def support_handler(
     message: Message,
 ):
