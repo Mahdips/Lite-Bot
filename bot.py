@@ -2003,6 +2003,29 @@ def is_admin(user_id: int) -> bool:
     )
 
 
+@dp.message(F.text == "🧩 چیدمان دکمه‌ها")
+async def button_layout_handler(message: Message, state: FSMContext):
+    """#13: the button existed in the keyboard without any handler."""
+    if not is_admin(message.from_user.id):
+        return
+    await state.clear()
+    if os.getenv("WEB_ONLY", "0") == "1":
+        url = f"http://{os.getenv('WEB_HOST', '127.0.0.1')}:{os.getenv('WEB_PORT', '8090')}/admin?section=home"
+        await message.answer(
+            f"🧩 چیدمان دکمه‌های ربات از وب‌پنل تنظیم می‌شود:\n{html.escape(url)}\n\n"
+            "در بخش «دکمه‌های ربات» هر ردیف را با کشیدن بچین و ذخیره کن.",
+            reply_markup=admin_more_keyboard,
+            disable_web_page_preview=True,
+        )
+        return
+    await message.answer(
+        f"🧩 چیدمان دکمه‌های ربات از وب‌پنل تنظیم می‌شود:\n{html.escape(detect_panel_address())}\n\n"
+        "در بخش «دکمه‌های ربات» هر ردیف را با کشیدن بچین و ذخیره کن.",
+        reply_markup=admin_more_keyboard,
+        disable_web_page_preview=True,
+    )
+
+
 def admin_ids_for_notifications() -> list[int]:
     """Every admin: the ones from .env plus the ones added in the bot.
 
@@ -2919,12 +2942,8 @@ def user_management_keyboard(telegram_id: int, page: int = 0):
 
 
 def users_list_keyboard(page: int = 0):
-    users = get_users()
-
-    total = len(users)
-    start = page * USERS_PER_PAGE
-    end = start + USERS_PER_PAGE
-    page_users = users[start:end]
+    page_users = get_users(limit=USERS_PER_PAGE, offset=max(0, page) * USERS_PER_PAGE)
+    total = count_users()
 
     buttons = []
 
@@ -2964,7 +2983,7 @@ def users_list_keyboard(page: int = 0):
             )
         )
 
-    if end < total:
+    if (max(0, page) + 1) * USERS_PER_PAGE < total:
         nav_row.append(
             InlineKeyboardButton(
                 text="بعدی ▶️",
@@ -3326,19 +3345,24 @@ def admin_management_keyboard():
 # دیتابیس کاربران
 # =========================================================
 
-def get_users():
+def get_users(limit: int | None = None, offset: int = 0):
     connection = get_db()
-
-    users = connection.execute(
-        """
-        SELECT *
-        FROM users
-        ORDER BY id DESC
-        """
-    ).fetchall()
-
+    query = "SELECT * FROM users ORDER BY id DESC"
+    params: list = []
+    if limit is not None:
+        query += " LIMIT ? OFFSET ?"
+        params = [int(limit), int(offset)]
+    users = connection.execute(query, params).fetchall()
     connection.close()
     return users
+
+
+def count_users() -> int:
+    connection = get_db()
+    try:
+        return connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    finally:
+        connection.close()
 
 
 def get_user(telegram_id: int):
@@ -5998,6 +6022,10 @@ async def product_edit_callback(callback: CallbackQuery, state: FSMContext):
 async def receive_product_edit_name(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id): return
     name = (message.text or "").strip()
+    if name == "❌ لغو":
+        await state.clear()
+        await message.answer("لغو شد؛ تغییری ذخیره نشد.", reply_markup=admin_more_keyboard)
+        return
     if not name: await message.answer("نام نمی‌تواند خالی باشد."); return
     await state.update_data(edit_product_name=name); await state.set_state(AdminStates.waiting_product_edit_days)
     await message.answer("مدت جدید را برحسب روز بفرست:", reply_markup=cancel_keyboard)
