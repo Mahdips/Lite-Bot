@@ -116,7 +116,9 @@ nav.main-nav a .ic{width:18px;text-align:center;font-size:14px;opacity:.8}
 nav.main-nav a:hover{background:var(--bg);color:var(--text)}
 nav.main-nav a.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
 nav.main-nav a.logout{color:var(--danger);margin-top:12px}nav.main-nav a.logout:hover{background:var(--danger-soft)}
-nav.main-nav a.theme-toggle{display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:8px;color:var(--muted);font-size:13.5px;text-decoration:none;margin-top:14px}nav.main-nav a.theme-toggle:hover{background:var(--bg);color:var(--text)}
+.theme-switch{display:inline-flex;border:1px solid var(--line-2);border-radius:99px;padding:2px;gap:2px;text-decoration:none}
+.theme-option{padding:5px 11px;border-radius:99px;font-size:11.5px;color:var(--muted);font-weight:600}
+body.dark .theme-option[data-theme-option="dark"],body:not(.dark) .theme-option[data-theme-option="light"]{background:var(--accent);color:#fff}
 nav.main-nav .logout-form{margin-top:12px}nav.main-nav button.logout{display:flex;align-items:center;gap:11px;width:100%;padding:9px 12px;border-radius:8px;background:none;border:0;color:var(--danger);font-size:13.5px;font-weight:500;cursor:pointer;font-family:inherit}nav.main-nav button.logout:hover{background:var(--danger-soft)}
 .side-foot{margin-top:auto;padding:12px 10px 2px;font-size:11px;color:var(--muted-2)}
 .mobile-bar{display:none}
@@ -229,7 +231,7 @@ WEB_ADMIN_HTML = ("""
 <nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<a href="/admin/toggle-theme" class="theme-toggle"><span class="ic">🌙</span>حالت تیره</a><form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
 <div class="side-foot">Lite</div>
 </aside>
-<main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><div class="avatar">A</div><span class="dot"></span> پنل مدیریت امن</div></div>
+<main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><a class="theme-switch" href="/admin/toggle-theme"><span class="theme-option" data-theme-option="light">☀️ روشن</span><span class="theme-option" data-theme-option="dark">🌙 تیره</span></a><div class="avatar">A</div><span class="dot"></span> پنل مدیریت</div></div>
 {% if flash %}<div class="flash">{{flash}}</div>{% endif %}
 {{ body|safe }}
 </main></div>
@@ -1023,9 +1025,10 @@ async def web_product_enable(product_id: int, request: Request):
 
 @app.get("/admin/toggle-theme")
 def web_toggle_theme(request: Request):
-    """Flip light/dark; remembered per browser via a cookie."""
+    """Flip light/dark (or set an explicit ?to=); remembered per browser."""
     current = request.cookies.get("lite_theme", "light")
-    next_theme = "dark" if current != "dark" else "light"
+    target = request.query_params.get("to", "")
+    next_theme = target if target in ("light", "dark") else ("dark" if current != "dark" else "light")
     response = RedirectResponse("/admin", status_code=303)
     response.set_cookie("lite_theme", next_theme, max_age=365 * 86400, httponly=False, samesite="strict")
     return response
@@ -3714,6 +3717,72 @@ def available_payment_methods(builtin_card: bool = True) -> list[str]:
     if builtin_card:
         methods.append("card")
     return methods
+
+
+# --- درگاه‌های پرداخت: دموی NowPayments (کریپتو) -----------------------------------
+# الگو بر اساس مستندات درگاه: ساخت invoice با مبلغ/ارز/order_id و آدرس callback،
+# سپس استعلام وضعیت (waiting → confirming → finished) و تأیید IPN با
+# HMAC-SHA512 روی بدنه‌ی مرتب‌شده. چیز قیمتی هاردکد نیست؛ نرخ تبدیل تومان→دلار
+# برای دمو ثابت است و بعداً از تنظیمات provider خوانده می‌شود.
+DEMO_TOMAN_PER_USD = 700_000
+
+
+class NowPaymentsDemoProvider:
+    """Demo crypto-gateway adapter. Runs only against an enabled provider row."""
+
+    def __init__(self, config: dict, transport: httpx.AsyncBaseTransport | None = None):
+        self.config = dict(config)
+        self.base_url = (config.get("base_url") or "https://api.nowpayments.io/v1").rstrip("/")
+        self.api_key = config.get("api_key") or ""
+        self._transport = transport
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.base_url,
+            headers={"x-api-key": self.api_key},
+            timeout=20.0,
+            transport=self._transport,
+        )
+
+    async def create_invoice(self, amount_toman: float, order_id: str, callback_url: str | None = None) -> dict:
+        price_amount = round(float(amount_toman) / DEMO_TOMAN_PER_USD, 2)
+        payload = {
+            "price_amount": price_amount,
+            "price_currency": self.config.get("price_currency", "usd"),
+            "order_id": order_id,
+        }
+        if callback_url:
+            payload["ipn_callback_url"] = callback_url
+        async with self._client() as client:
+            response = await client.post("/invoice", json=payload)
+            response.raise_for_status()
+            data = response.json()
+        return {
+            "provider_key": "nowpayments",
+            "id": data.get("id") or data.get("payment_id"),
+            "invoice_url": data.get("invoice_url") or data.get("pay_url"),
+            "amount": price_amount,
+            "currency": payload["price_currency"],
+        }
+
+    async def check_status(self, payment_id: str) -> str:
+        async with self._client() as client:
+            response = await client.get(f"/payment/{payment_id}")
+            response.raise_for_status()
+        return response.json().get("payment_status", "unknown")
+
+
+def nowpayments_verify_ipn(body: dict, signature: str | None, ipn_secret: str) -> bool:
+    """Verify an IPN callback: HMAC-SHA512 over the sorted JSON body.
+
+    Handlers must stay idempotent: the gateway may deliver the same event
+    twice and only 'finished' should credit a wallet, once.
+    """
+    if not signature or not ipn_secret:
+        return False
+    payload = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    expected = hmac.new(ipn_secret.encode(), payload, hashlib.sha512).hexdigest()
+    return hmac.compare_digest(expected, signature)
 
 
 def adjust_balance(
