@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import sqlite3
 import json
+import math
 import time
 import re
 import secrets
@@ -775,8 +776,9 @@ async def web_admin(request: Request):
         rows=connection.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
         body=_JINJA.from_string("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table|safe }}" + "</div>").render(table=_JINJA.from_string("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td><span class='badge info'>{{{'xui':'3x-ui','pasarguard':'PasarGuard'}.get(r['panel_type'],'3x-ui')}}</span></td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
     elif section=="products":
+        custom_hint=any_custom_pricing()
         rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
-        body=_JINJA.from_string("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
+        body=_JINJA.from_string("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.{% if custom_hint %}<br>🧩 کانفیگ دلخواه فعال است: ویرایش هر محصول، «قیمت هر گیگ اضافه» و «قیمت هر ۳۰ روز اضافه» را دارد.{% endif %}</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows, custom_hint=custom_hint); title="ساخت و مدیریت Config"
     elif section=="public-products":
         rows=connection.execute("select products.*, categories.name as category_name from products join categories on categories.id=products.category_id join xui_panels on xui_panels.id=categories.panel_id where products.active=1 and categories.active=1 and xui_panels.active=1 order by products.id desc").fetchall()
         body=_JINJA.from_string("""<div class='card'><h2>محصولات قابل نمایش برای کاربر</h2><p class='muted'>فقط محصولاتی که کاربر می‌تواند ببیند و بخرد؛ همه از پنل‌های متصل ساخته می‌شوند.</p><div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>مدل پنل</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name']}}</td></tr>{% else %}<tr><td colspan='5'>محصول فعالی برای فروش وجود ندارد.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows); title="محصولات قابل نمایش برای کاربر"
@@ -1042,7 +1044,7 @@ async def web_product_edit(product_id: int, request: Request):
     if not product:
         return web_render("products", "ویرایش Config", "<div class='card'>محصول پیدا نشد.</div>", request)
     options = "".join(f"<option value='{c['id']}' {'selected' if c['id'] == product['category_id'] else ''}>{html.escape(c['name'])} (پنل {c['panel_id']})</option>" for c in categories)
-    body = f"""<div class='card'><h2>ویرایش Config</h2><form method='post' class='form-grid'><div class='field'><label>نام محصول</label><input name='name' value='{html.escape(str(product['name']), quote=True)}' required></div><div class='field'><label>مدت (روز)</label><input name='duration_days' type='number' min='1' value='{product['duration_days']}' required></div><div class='field'><label>حجم (GB)</label><input name='volume_gb' type='number' min='0.01' step='0.01' value='{product['volume_gb']}' required></div><div class='field'><label>قیمت (تومان)</label><input name='price' type='number' min='0' step='1' value='{product['price']}' required></div><div class='field'><label>مدل inbound</label><select name='category_id' required>{options}</select></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
+    body = f"""<div class='card'><h2>ویرایش Config</h2><form method='post' class='form-grid'><div class='field'><label>نام محصول</label><input name='name' value='{html.escape(str(product['name']), quote=True)}' required></div><div class='field'><label>مدت (روز)</label><input name='duration_days' type='number' min='1' value='{product['duration_days']}' required></div><div class='field'><label>حجم (GB)</label><input name='volume_gb' type='number' min='0.01' step='0.01' value='{product['volume_gb']}' required></div><div class='field'><label>قیمت (تومان)</label><input name='price' type='number' min='0' step='1' value='{product['price']}' required></div><div class='field'><label>قیمت هر گیگ اضافه (تومان؛ خالی = کانفیگ دلخواه خاموش)</label><input name='price_per_gb' type='number' min='0' step='1' value='{product['price_per_gb'] if product['price_per_gb'] is not None else ''}'></div><div class='field'><label>قیمت هر ۳۰ روز اضافه (تومان؛ خالی = خاموش)</label><input name='price_per_30_days' type='number' min='0' step='1' value='{product['price_per_30_days'] if product['price_per_30_days'] is not None else ''}'></div><div class='hint' style='grid-column:1/-1;color:var(--muted);font-size:12px'>کانفیگ دلخواه: قیمت = قیمت پایه + گیگ‌های مازاد × قیمت هر گیگ + ماه‌های مازاد × قیمت هر ۳۰ روز.</div><div class='field'><label>مدل inbound</label><select name='category_id' required>{options}</select></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
     return web_render("products", "ویرایش Config", body, request)
 
 
@@ -1050,6 +1052,10 @@ async def web_product_edit(product_id: int, request: Request):
 async def web_product_edit_save(product_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     form = await request.form()
+    per_gb_raw = str(form.get("price_per_gb") or "").strip()
+    per_block_raw = str(form.get("price_per_30_days") or "").strip()
+    per_gb = float(per_gb_raw) if per_gb_raw else None
+    per_block = float(per_block_raw) if per_block_raw else None
     try:
         name = str(form.get("name") or "").strip()
         days = int(form.get("duration_days")); volume = float(form.get("volume_gb")); price = float(form.get("price")); category_id = int(form.get("category_id"))
@@ -1059,6 +1065,7 @@ async def web_product_edit_save(product_id: int, request: Request):
         return web_render("products", "ویرایش Config", "<div class='card'>اطلاعات نامعتبر است یا مدل inbound فعال نیست.</div>", request)
     if not update_product(product_id, name, days, volume, price, category_id):
         return web_render("products", "ویرایش Config", "<div class='card'>ویرایش انجام نشد؛ نام تکراری یا محصول غیرفعال است.</div>", request)
+    set_product_pricing(product_id, per_gb, per_block)
     return RedirectResponse("/admin?section=products", status_code=303)
 
 
@@ -2655,6 +2662,14 @@ def init_database():
         """
     )
 
+    # قواعد قیمت کانفیگ دلخواه برای هر محصول
+    for column in ("price_per_gb REAL", "price_per_30_days REAL"):
+        try:
+            connection.execute(f"ALTER TABLE products ADD COLUMN {column}")
+            connection.commit()
+        except sqlite3.OperationalError:
+            pass
+
     # افزودن ستون category_id برای دیتابیس‌های قدیمی
     try:
         connection.execute(
@@ -2930,6 +2945,11 @@ def init_database():
 # وضعیت‌های ربات
 # =========================================================
 
+class CustomConfigStates(StatesGroup):
+    waiting_volume = State()
+    waiting_duration = State()
+
+
 class AdminStates(StatesGroup):
     waiting_panel_type = State()
     waiting_product_name = State()
@@ -3156,6 +3176,19 @@ def reseller_price_note(telegram_id: int, base_price: float) -> str | None:
     return f"🏷 تخفیف نمایندگی {fa_price(discount)}٪ اعمال شد."
 
 
+def any_custom_pricing() -> bool:
+    """True when at least one active panel product has custom-config rules."""
+    connection = get_db()
+    try:
+        row = connection.execute(
+            "SELECT 1 FROM products WHERE active = 1 AND category_id IS NOT NULL "
+            "AND (price_per_gb IS NOT NULL OR price_per_30_days IS NOT NULL) LIMIT 1"
+        ).fetchone()
+    finally:
+        connection.close()
+    return row is not None
+
+
 def products_keyboard(user_id: int | None = None):
     buttons = []
 
@@ -3179,6 +3212,8 @@ def products_keyboard(user_id: int | None = None):
                 )
             ])
 
+    if any_custom_pricing():
+        buttons.append([InlineKeyboardButton(text="🧩 کانفیگ دلخواه", callback_data="custom_config:start")])
     buttons.append([InlineKeyboardButton(text="❌ بستن", callback_data="close_message")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
@@ -4199,6 +4234,40 @@ def adjust_balance(
 # دیتابیس محصولات
 # =========================================================
 
+def set_product_pricing(product_id: int, price_per_gb: float | None, price_per_30_days: float | None) -> None:
+    """Per-product custom-config pricing rules (None = rule off)."""
+    connection = get_db()
+    try:
+        connection.execute(
+            "UPDATE products SET price_per_gb = ?, price_per_30_days = ? WHERE id = ?",
+            (price_per_gb, price_per_30_days, product_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def custom_config_price(product, volume_gb: float, duration_days: int) -> float:
+    """Base price + per-GB above the base volume + per-30-day block above base.
+
+    A 'block' is ceil(duration/30); the product's own duration always counts
+    as its base (min one block), so staying inside the base costs exactly the
+    base price.
+    """
+    base_price = float(product["price"])
+    per_gb = product["price_per_gb"]
+    per_block = product["price_per_30_days"]
+    base_volume = float(product["volume_gb"] or 0)
+    base_blocks = max(1, math.ceil((product["duration_days"] or 30) / 30))
+    extra = 0.0
+    if per_gb:
+        extra += float(per_gb) * max(0.0, float(volume_gb) - base_volume)
+    if per_block:
+        blocks = max(1, math.ceil(int(duration_days) / 30))
+        extra += float(per_block) * max(0, blocks - base_blocks)
+    return round(base_price + extra)
+
+
 def create_product(
     name: str,
     duration_days: int,
@@ -4964,11 +5033,19 @@ def expire_unpaid_orders(telegram_id: int, product_id: int) -> int:
 def create_order(
     telegram_id: int,
     product_id: int,
+    duration_days: int | None = None,
+    volume_gb: float | None = None,
 ):
     product = get_product(product_id)
 
     if product is None:
         return None, "محصول پیدا نشد."
+
+    custom = duration_days is not None or volume_gb is not None
+    if custom:
+        final_duration = int(duration_days) if duration_days else int(product["duration_days"] or 30)
+        final_volume = float(volume_gb) if volume_gb else float(product["volume_gb"] or 0)
+        amount = custom_config_price(product, final_volume, final_duration)
 
     if product["category_id"] is None and get_stock(product_id) <= 0:
         return None, "موجودی محصول تمام شده است."
@@ -5010,15 +5087,15 @@ def create_order(
         (
             telegram_id,
             product_id,
-            float(product["price"]),
+            amount if custom else float(product["price"]),
             created_at.isoformat(
                 timespec="seconds"
             ),
             expires_at.isoformat(
                 timespec="seconds"
             ),
-            int(product["duration_days"]) if product["duration_days"] is not None else 0,
-            float(product["volume_gb"]) if product["volume_gb"] is not None else 0.0,
+            final_duration if custom else (int(product["duration_days"]) if product["duration_days"] is not None else 0),
+            final_volume if custom else (float(product["volume_gb"]) if product["volume_gb"] is not None else 0.0),
         ),
     )
 
@@ -8667,6 +8744,108 @@ async def buy_start(
     await message.answer(
         "🛒 محصول موردنظر را انتخاب کن:",
         reply_markup=products_keyboard(user_id=message.from_user.id),
+    )
+
+
+@dp.callback_query(F.data == "custom_config:start")
+async def custom_config_start(callback: CallbackQuery, state: FSMContext):
+    """'کانفیگ دلخواه': pick a product with pricing rules, then volume/duration."""
+    products = [p for p in get_products() if p["price_per_gb"] is not None or p["price_per_30_days"] is not None]
+    if not products:
+        await callback.answer("در حال حاضر کانفیگ دلخواه فعال نیست.", show_alert=True)
+        return
+    if len(products) == 1:
+        await state.set_state(CustomConfigStates.waiting_volume)
+        await state.update_data(custom_product_id=products[0]["id"])
+        await callback.message.answer(
+            "🧩 <b>کانفیگ دلخواه</b>\n\n"
+            f"حجم موردنظر را برحسب GB بفرست (مثلاً 20):",
+            reply_markup=cancel_keyboard,
+            parse_mode="HTML",
+        )
+        await callback.answer()
+        return
+    rows = [[InlineKeyboardButton(
+        text=product_button_label(p["name"], p["price"]),
+        callback_data=f"custom_config:{p['id']}",
+    )] for p in products]
+    rows.append([InlineKeyboardButton(text="❌ بستن", callback_data="close_message")])
+    await callback.message.answer(
+        "🧩 کانفیگ دلخواه روی کدام محصول؟",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("custom_config:"))
+async def custom_config_pick(callback: CallbackQuery, state: FSMContext):
+    _, product_id = callback.data.split(":", 1)
+    product = get_product(int(product_id))
+    if product is None or (product["price_per_gb"] is None and product["price_per_30_days"] is None):
+        await callback.answer("این محصول کانفیگ دلخواه ندارد.", show_alert=True)
+        return
+    await state.set_state(CustomConfigStates.waiting_volume)
+    await state.update_data(custom_product_id=int(product_id))
+    await callback.message.answer(
+        f"🧩 <b>کانفیگ دلخواه — {html.escape(product['name'])}</b>\n\n"
+        "حجم موردنظر را برحسب GB بفرست (مثلاً 20):",
+        reply_markup=cancel_keyboard,
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@dp.message(CustomConfigStates.waiting_volume)
+async def custom_config_volume(message: Message, state: FSMContext):
+    raw = (message.text or "").replace(" ", "").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    if not raw.replace(".", "", 1).isdigit():
+        await message.answer("فقط عدد وارد کن؛ مثلاً 20", reply_markup=cancel_keyboard)
+        return
+    await state.update_data(custom_volume=float(raw))
+    await state.set_state(CustomConfigStates.waiting_duration)
+    await message.answer(
+        "⏳ مدت را برحسب روز بفرست (مثلاً 90):",
+        reply_markup=cancel_keyboard,
+    )
+
+
+@dp.message(CustomConfigStates.waiting_duration)
+async def custom_config_duration(message: Message, state: FSMContext):
+    data = await state.get_data()
+    product = get_product(data.get("custom_product_id"))
+    raw = (message.text or "").strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    if not raw.isdigit():
+        await message.answer("فقط عدد وارد کن؛ مثلاً 90", reply_markup=cancel_keyboard)
+        return
+    duration = int(raw)
+    volume = float(data.get("custom_volume") or 0)
+    custom_duration = duration
+    if duration <= 0 or volume <= 0:
+        await message.answer("مقدارها باید بزرگ‌تر از صفر باشند.", reply_markup=cancel_keyboard)
+        return
+    await state.clear()
+    order, error = create_order(
+        telegram_id=message.from_user.id,
+        product_id=product["id"],
+        duration_days=duration,
+        volume_gb=volume,
+    )
+    if error:
+        await message.answer(error, reply_markup=get_main_keyboard())
+        return
+    user = get_user(message.from_user.id)
+    balance = float(user["balance"]) if user else 0.0
+    final_price = float(order["amount"])
+    affordable = balance >= final_price
+    await message.answer(
+        "🧩 <b>کانفیگ دلخواه شما</b>\n\n"
+        f"📦 محصول: <b>{html.escape(product['name'])}</b>\n"
+        f"📊 حجم: <b>{fa_price(volume)} GB</b>\n"
+        f"⏳ مدت: <b>{fa_price(duration)}</b> روز\n"
+        f"💰 مبلغ: <b>{fa_price(final_price)}</b> تومان\n"
+        f"\n👛 موجودی کیف پول شما: <b>{fa_price(balance)}</b> تومان",
+        reply_markup=buy_payment_method_keyboard(order["id"], wallet_ok=affordable),
+        parse_mode="HTML",
     )
 
 
