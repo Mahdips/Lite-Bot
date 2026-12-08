@@ -116,6 +116,7 @@ nav.main-nav a .ic{width:18px;text-align:center;font-size:14px;opacity:.8}
 nav.main-nav a:hover{background:var(--bg);color:var(--text)}
 nav.main-nav a.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
 nav.main-nav a.logout{color:var(--danger);margin-top:12px}nav.main-nav a.logout:hover{background:var(--danger-soft)}
+nav.main-nav a.theme-toggle{display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:8px;color:var(--muted);font-size:13.5px;text-decoration:none;margin-top:14px}nav.main-nav a.theme-toggle:hover{background:var(--bg);color:var(--text)}
 nav.main-nav .logout-form{margin-top:12px}nav.main-nav button.logout{display:flex;align-items:center;gap:11px;width:100%;padding:9px 12px;border-radius:8px;background:none;border:0;color:var(--danger);font-size:13.5px;font-weight:500;cursor:pointer;font-family:inherit}nav.main-nav button.logout:hover{background:var(--danger-soft)}
 .side-foot{margin-top:auto;padding:12px 10px 2px;font-size:11px;color:var(--muted-2)}
 .mobile-bar{display:none}
@@ -180,6 +181,18 @@ code{font-size:12.5px;background:var(--bg);padding:2px 6px;border-radius:5px}
 @media(max-width:720px){.shell{flex-direction:column}.side{position:fixed;right:0;top:0;width:260px;height:100vh;transform:translateX(100%);transition:transform .2s;border-left:1px solid var(--line)}.side.open{transform:none}.side-scrim{display:block;position:fixed;inset:0;background:rgba(22,24,29,.4);z-index:15;opacity:0;pointer-events:none;transition:opacity .2s}.side-scrim.show{opacity:1;pointer-events:auto}.mobile-bar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;position:sticky;top:0;z-index:10;background:var(--surface);border-bottom:1px solid var(--line)}.mobile-bar .brand{padding:0;font-size:15px}.mobile-bar .mark{width:26px;height:26px;font-size:12px}.burger{width:36px;height:36px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);cursor:pointer;font-size:16px}.main{padding:18px 16px 40px}.quick{grid-template-columns:1fr}.top h1{font-size:18px}}
 @media(max-width:520px){.grid{grid-template-columns:1fr}.form-actions{flex-direction:column}.form-actions .btn{width:100%}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.001ms!important;transition-duration:.001ms!important}}
+/* Button tones: the same shape, different meaning. */
+.btn-success{background:var(--ok);border-color:var(--ok);color:#fff}.btn-success:hover{filter:brightness(.94)}
+.btn-danger{background:var(--surface);border-color:#f0c2c8;color:var(--danger)}.btn-danger:hover{background:var(--danger-soft);filter:none}
+.btn-warn{background:var(--surface);border-color:#ecd9b0;color:var(--warn)}.btn-warn:hover{filter:brightness(.97)}
+.btn-info{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}.btn-info:hover{filter:brightness(.97)}
+/* Dark mode: same layout, different palette. */
+body.dark{--bg:#0f1115;--surface:#171a20;--line:#262b33;--line-2:#333a45;--text:#e8eaf0;--muted:#9aa3b2;--muted-2:#6b7382;--accent:#5b8def;--accent-soft:#1c2740;--ok:#2f9e6e;--ok-soft:#13291f;--danger:#e05c68;--danger-soft:#2b1518;--warn:#d29a3a}
+body.dark .mobile-bar{background:var(--surface);border-bottom:1px solid var(--line)}
+body.dark .table-wrap{background:var(--surface)}
+body.dark tbody tr:hover{background:#1d2129}
+body.dark pre,body.dark code{background:var(--bg)}
+body.dark .modal{box-shadow:0 20px 50px -20px rgba(0,0,0,.7)}
 .login-box{width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px 26px}
 .login-box h2{margin:0 0 6px;font-size:17px}.login-box p{margin:0 0 18px;color:var(--muted);font-size:13px}
 .login-box .mark{margin-bottom:16px}
@@ -207,13 +220,13 @@ document.addEventListener("DOMContentLoaded",function(){initDrawer();initFlashAs
 
 WEB_ADMIN_HTML = ("""
 <!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ title }} · Lite</title><style>__CSS__</style></head><body>
+<title>{{ title }} · Lite</title><style>__CSS__</style></head><body class="{{ body_class }}">
 <div class="mobile-bar"><div class="brand"><span class="mark">L</span> Lite</div><button class="burger" data-burger aria-label="منو">☰</button></div>
 <div class="side-scrim"></div>
 <div class="shell">
 <aside class="side"><div class="brand"><span class="mark">L</span><div>Lite <span>پنل مدیریت</span></div></div>
 <div class="nav-label">مدیریت سامانه</div>
-<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
+<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<a href="/admin/toggle-theme" class="theme-toggle"><span class="ic">🌙</span>حالت تیره</a><form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
 <div class="side-foot">Lite</div>
 </aside>
 <main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><div class="avatar">A</div><span class="dot"></span> پنل مدیریت امن</div></div>
@@ -227,7 +240,9 @@ WEB_ADMIN_HTML = ("""
 WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
 
 def web_render(section, title, body, request, flash=None):
-    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash")))
+    theme = request.cookies.get("lite_theme", "light")
+    body_class = "dark" if theme == "dark" else ""
+    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, body_class=body_class, flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash")))
 
 def web_guard(request):
     token=request.cookies.get(WEB_SESSION_COOKIE)
@@ -1005,6 +1020,16 @@ async def web_product_disable(product_id: int, request: Request):
 async def web_product_enable(product_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con=get_db(); con.execute("update products set active=1 where id=? and category_id in (select c.id from categories c join xui_panels p on p.id=c.panel_id where c.active=1 and p.active=1)", (product_id,)); con.commit(); con.close(); return RedirectResponse("/admin?section=products",status_code=303)
+
+@app.get("/admin/toggle-theme")
+def web_toggle_theme(request: Request):
+    """Flip light/dark; remembered per browser via a cookie."""
+    current = request.cookies.get("lite_theme", "light")
+    next_theme = "dark" if current != "dark" else "light"
+    response = RedirectResponse("/admin", status_code=303)
+    response.set_cookie("lite_theme", next_theme, max_age=365 * 86400, httponly=False, samesite="strict")
+    return response
+
 
 @app.post("/admin/logout")
 async def web_logout(request: Request):
@@ -2590,6 +2615,35 @@ def init_database():
         """
     )
 
+    # نمایندگان فروش (groundwork): تخفیف درصدی برای هر کاربر؛ flows بعداً.
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS resellers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            telegram_id INTEGER UNIQUE NOT NULL,
+            discount_percent INTEGER NOT NULL DEFAULT 0 CHECK (discount_percent BETWEEN 0 AND 100),
+            note TEXT,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+    # درگاه‌های پرداخت جانبی (groundwork): crypto و سرویس‌های ریالی دیگر؛
+    # تا وقتی enabled=0 باشد از دید کاربر پنهان‌اند و فقط کارت‌به‌کارت فعال است.
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS payment_providers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key TEXT UNIQUE NOT NULL,
+            title TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            config_json TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
     for column, definition in (
         ("xui_email", "TEXT"),
         ("category_id", "INTEGER"),
@@ -2818,6 +2872,17 @@ cancel_keyboard = ReplyKeyboardMarkup(
 )
 
 
+def product_button_label(name: str, price: float, panel: bool = False) -> str:
+    """One product line for a Telegram button.
+
+    A bare 'name | price تومان' renders in RTL clients with the price visually
+    first (the bug in the user's screenshot). An RTL isolate keeps the logical
+    order: name on the right, price on the left.
+    """
+    suffix = " | پنلی" if panel else ""
+    return "\u202b" + f"{name}{suffix} | {price:,.0f} تومان" + "\u202c"
+
+
 def products_keyboard():
     buttons = []
 
@@ -2833,7 +2898,7 @@ def products_keyboard():
         for product in category_products:
             buttons.append([
                 InlineKeyboardButton(
-                    text=f"{product['name']} | {product['price']:,.0f} تومان",
+                    text=product_button_label(product["name"], product["price"]),
                     callback_data=f"buy:{product['id']}",
                 )
             ])
@@ -2876,7 +2941,7 @@ def admin_products_keyboard():
     buttons = []
     products = get_products()
     for product in products:
-        label = f"🌐 {product['name']} | {product['price']:,.0f} تومان | پنلی"
+        label = product_button_label(product["name"], product["price"], panel=True).replace("\u202b", "\u202b🌐 ")
         buttons.append([InlineKeyboardButton(
             text=label, callback_data=f"stock_product:{product['id']}"
         )])
@@ -3591,6 +3656,64 @@ def get_user_approved_orders(telegram_id: int):
 
     connection.close()
     return orders
+
+
+def add_reseller(telegram_id: int, discount_percent: int, note: str | None = None) -> int | None:
+    """Mark a user as a reseller with a percent discount (groundwork)."""
+    connection = get_db()
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO resellers (telegram_id, discount_percent, note, active, created_at)
+            VALUES (?, ?, ?, 1, ?)
+            ON CONFLICT(telegram_id) DO UPDATE SET discount_percent=excluded.discount_percent,
+                note=excluded.note, active=1
+            """,
+            (telegram_id, max(0, min(100, int(discount_percent))), note, now_text()),
+        )
+        connection.commit()
+        return cursor.lastrowid
+    finally:
+        connection.close()
+
+
+def reseller_discount(telegram_id: int) -> int:
+    connection = get_db()
+    try:
+        row = connection.execute(
+            "SELECT discount_percent FROM resellers WHERE telegram_id = ? AND active = 1",
+            (telegram_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    return int(row[0]) if row else 0
+
+
+def price_for_user(telegram_id: int, base_price: float) -> float:
+    """The price a specific user pays; resellers get their discount."""
+    discount = reseller_discount(telegram_id)
+    if not discount:
+        return float(base_price)
+    return round(float(base_price) * (100 - discount) / 100)
+
+
+def enabled_payment_providers() -> list[dict]:
+    """Extra payment gateways (crypto etc.); card is built in and always last."""
+    connection = get_db()
+    try:
+        rows = connection.execute(
+            "SELECT key, title, config_json FROM payment_providers WHERE enabled = 1 ORDER BY id"
+        ).fetchall()
+    finally:
+        connection.close()
+    return [{"key": row["key"], "title": row["title"], "config": json.loads(row["config_json"] or "{}")} for row in rows]
+
+
+def available_payment_methods(builtin_card: bool = True) -> list[str]:
+    methods = [p["key"] for p in enabled_payment_providers()]
+    if builtin_card:
+        methods.append("card")
+    return methods
 
 
 def adjust_balance(
@@ -9175,12 +9298,14 @@ async def support_handler(
     message: Message,
 ):
     if SUPPORT_USERNAME:
+        link = f"https://t.me/{SUPPORT_USERNAME.lstrip('@')}"
         await message.answer(
             "🆘 <b>پشتیبانی</b>\n\n"
-            "برای ارتباط با پشتیبانی روی آیدی زیر بزن:\n"
-            f"{html.escape(SUPPORT_USERNAME)}",
+            "برای پشتیبانی به این پیام مستقیم بده:\n"
+            f'<a href="{html.escape(link)}">{html.escape(SUPPORT_USERNAME)}</a>',
             reply_markup=get_main_keyboard(),
             parse_mode="HTML",
+            disable_web_page_preview=True,
         )
         return
 
