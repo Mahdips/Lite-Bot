@@ -70,6 +70,29 @@ app = FastAPI(title="Lite Admin", lifespan=_lifespan)
 
 WEB_SESSION_COOKIE = "lite_web_session"
 WEB_SESSIONS = {}
+
+# Failed login attempts are throttled per client IP: after
+# LOGIN_MAX_ATTEMPTS failures the IP waits LOGIN_LOCKOUT_SECONDS, even with
+# the correct password.
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_LOCKOUT_SECONDS = 300
+_LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+
+
+def _login_blocked(client_ip: str) -> bool:
+    now = time.time()
+    attempts = [t for t in _LOGIN_ATTEMPTS.get(client_ip, []) if now - t < LOGIN_LOCKOUT_SECONDS]
+    _LOGIN_ATTEMPTS[client_ip] = attempts
+    return len(attempts) >= LOGIN_MAX_ATTEMPTS
+
+
+def _record_failed_login(client_ip: str) -> None:
+    _LOGIN_ATTEMPTS.setdefault(client_ip, []).append(time.time())
+
+
+def _client_ip(request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    return (forwarded.split(",")[0].strip() if forwarded else None) or (request.client.host if request.client else "unknown")
 WEB_SESSION_TTL = 60 * 60 * 8
 
 # Every admin-panel template renders through this environment: jinja2.Template
@@ -93,6 +116,7 @@ nav.main-nav a .ic{width:18px;text-align:center;font-size:14px;opacity:.8}
 nav.main-nav a:hover{background:var(--bg);color:var(--text)}
 nav.main-nav a.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
 nav.main-nav a.logout{color:var(--danger);margin-top:12px}nav.main-nav a.logout:hover{background:var(--danger-soft)}
+nav.main-nav .logout-form{margin-top:12px}nav.main-nav button.logout{display:flex;align-items:center;gap:11px;width:100%;padding:9px 12px;border-radius:8px;background:none;border:0;color:var(--danger);font-size:13.5px;font-weight:500;cursor:pointer;font-family:inherit}nav.main-nav button.logout:hover{background:var(--danger-soft)}
 .side-foot{margin-top:auto;padding:12px 10px 2px;font-size:11px;color:var(--muted-2)}
 .mobile-bar{display:none}
 .main{flex:1;min-width:0;padding:26px 30px 50px;max-width:1280px}
@@ -189,7 +213,7 @@ WEB_ADMIN_HTML = ("""
 <div class="shell">
 <aside class="side"><div class="brand"><span class="mark">L</span><div>Lite <span>پنل مدیریت</span></div></div>
 <div class="nav-label">مدیریت سامانه</div>
-<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<a href="/admin/logout" class="logout"><span class="ic">⏻</span>خروج</a></nav>
+<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
 <div class="side-foot">Lite</div>
 </aside>
 <main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><div class="avatar">A</div><span class="dot"></span> پنل مدیریت امن</div></div>
@@ -284,6 +308,8 @@ async def web_runtime_config(request: Request):
         updates["ADMIN_IDS"] = admin_ids
     if password:
         updates["WEB_ADMIN_PASSWORD"] = password
+        # Every existing session knew the old password; all of them must die.
+        WEB_SESSIONS.clear()
     if not updates:
         return RedirectResponse(f"/admin?section=runtime&flash=" + quote("تغییری برای ذخیره وارد نشده است."), status_code=303)
     try:
@@ -645,9 +671,15 @@ async def web_admin(request: Request):
 async def web_login(request: Request):
     form=await request.form(); password=str(form.get("password") or "")
     expected=os.getenv("WEB_ADMIN_PASSWORD", "")
+    client_ip = _client_ip(request)
+    if _login_blocked(client_ip):
+        return web_login_page(f"تلاش‌های ناموفق زیاد بوده است؛ {LOGIN_LOCKOUT_SECONDS // 60} دقیقه دیگر دوباره امتحان کن.")
     if expected and secrets.compare_digest(password, expected):
+        _LOGIN_ATTEMPTS.pop(client_ip, None)
         token=secrets.token_urlsafe(32); WEB_SESSIONS[token]={"expires": time.time()+WEB_SESSION_TTL}
         response=RedirectResponse("/admin",status_code=303); response.set_cookie(WEB_SESSION_COOKIE, token, httponly=True, samesite="strict", secure=os.getenv("WEB_COOKIE_SECURE","0")=="1", max_age=WEB_SESSION_TTL); return response
+    if expected:
+        _record_failed_login(client_ip)
     return web_login_page("رمز نادرست است یا WEB_ADMIN_PASSWORD تنظیم نشده.")
 
 # One form for both panel types. The fields that depend on the type are
@@ -974,7 +1006,7 @@ async def web_product_enable(product_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con=get_db(); con.execute("update products set active=1 where id=? and category_id in (select c.id from categories c join xui_panels p on p.id=c.panel_id where c.active=1 and p.active=1)", (product_id,)); con.commit(); con.close(); return RedirectResponse("/admin?section=products",status_code=303)
 
-@app.get("/admin/logout")
+@app.post("/admin/logout")
 async def web_logout(request: Request):
     token=request.cookies.get(WEB_SESSION_COOKIE); WEB_SESSIONS.pop(token, None)
     response=RedirectResponse("/admin",status_code=303); response.delete_cookie(WEB_SESSION_COOKIE); return response
