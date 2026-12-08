@@ -253,7 +253,7 @@ WEB_ADMIN_HTML = ("""
 </body></html>
 """).replace("__CSS__", WEB_ADMIN_CSS).replace("__JS__", WEB_ADMIN_JS)
 
-WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("gateways", "درگاه پرداخت", "💳"), ("resellers", "نمایندگی", "🏷"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
+WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("gateways", "درگاه پرداخت", "💳"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
 
 def sales_last_days(days: int = 7) -> list[dict]:
     """Approved revenue per day for the mini chart (Persian weekday labels)."""
@@ -381,6 +381,7 @@ async def web_runtime_config(request: Request):
     password_again = str(form.get("web_password_again") or "")
     support_id = str(form.get("support_id") or "").strip()
     support_username = str(form.get("support_username") or "").strip().lstrip("@")
+    reseller_panel_text_input = str(form.get("reseller_panel_text") or "").strip()
     if bot_token and len(bot_token) < 10:
         return RedirectResponse("/admin?section=runtime&flash=" + quote("Bot Token واردشده معتبر نیست."), status_code=303)
     if password or password_again:
@@ -397,6 +398,8 @@ async def web_runtime_config(request: Request):
         updates["SUPPORT_ID"] = support_id
     if support_username:
         updates["SUPPORT_USERNAME"] = support_username
+    if reseller_panel_text_input:
+        set_bot_setting("reseller_panel_text", reseller_panel_text_input)
     if password:
         updates["WEB_ADMIN_PASSWORD"] = password
         # Every existing session knew the old password; all of them must die.
@@ -730,35 +733,10 @@ async def web_admin(request: Request):
         masked_token = "تنظیم شده (مخفی)" if env_values.get("BOT_TOKEN") else "تنظیم نشده"
         masked_password = "تنظیم شده (مخفی)" if env_values.get("WEB_ADMIN_PASSWORD") else "تنظیم نشده"
         masked_ids = "تنظیم شده (مخفی)" if env_values.get("ADMIN_IDS") else "تنظیم نشده"
-        body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><h2 style='margin-top:18px'>پشتیبانی</h2><p class='muted'>شناسه‌ای که با دکمه‌ی «🆘 پشتیبانی» به کاربران نمایش داده می‌شود. یکی از دو مقدار کافی است؛ username اولویت دارد.</p><div class='field'><label>آیدی عددی تلگرام پشتیبان (SUPPORT_ID)</label><input name='support_id' inputmode='numeric' placeholder='مثلاً 6680008324' value='{{ support_id }}'></div><div class='field'><label>یوزرنیم پشتیبان (SUPPORT_USERNAME، بدون @)</label><input name='support_username' placeholder='مثلاً mahdi_support' value='{{ support_username }}'></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"))
+        body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><h2 style='margin-top:18px'>پشتیبانی</h2><p class='muted'>شناسه‌ای که با دکمه‌ی «🆘 پشتیبانی» به کاربران نمایش داده می‌شود. یکی از دو مقدار کافی است؛ username اولویت دارد.</p><div class='field'><label>آیدی عددی تلگرام پشتیبان (SUPPORT_ID)</label><input name='support_id' inputmode='numeric' placeholder='مثلاً 6680008324' value='{{ support_id }}'></div><div class='field'><label>یوزرنیم پشتیبان (SUPPORT_USERNAME، بدون @)</label><input name='support_username' placeholder='مثلاً mahdi_support' value='{{ support_username }}'></div>
+<h2 style='margin-top:18px'>🏷 پنل نمایندگی</h2><p class='muted'>متن دکمه‌ی «پنل نمایندگی» در ربات؛ لینک پشتیبانی خودکار ته همین متن اضافه می‌شود.</p>
+<div class='field'><label>متن پنل نمایندگی (HTML ساده مجاز است)</label><textarea name='reseller_panel_text' rows='5'>{{ reseller_panel_text }}</textarea></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"), reseller_panel_text=reseller_panel_text())
         title="کنترل Bot و تنظیمات"
-    elif section=="resellers":
-        connection = get_db()
-        try:
-            rows = connection.execute("SELECT id, telegram_id, discount_percent, note, active FROM resellers ORDER BY id DESC").fetchall()
-        finally:
-            connection.close()
-        resellers = [dict(r) for r in rows]
-        body = _JINJA.from_string("""
-<div class='card'><h2>🏷 نمایندگان فروش</h2><p class='muted'>نماینده موقع خرید، قیمت را با تخفیف درصدی می‌بیند — هم در ربات و هم در فاکتور. تخفیف بین ۰ تا ۱۰۰ است.</p>
-<table class='table'><thead><tr><th>آیدی تلگرام</th><th>تخفیف</th><th>یادداشت</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
-{% for r in resellers %}
-<tr><td><code>{{ r.telegram_id }}</code></td><td>{{ r.discount_percent }}٪</td><td>{{ r.note or '—' }}</td><td>{% if r.active %}<span class='pill ok'>فعال</span>{% else %}<span class='pill'>خاموش</span>{% endif %}</td>
-<td><form method='post' action='/admin/reseller/{{ r.id }}/toggle' style='display:inline'><button class='btn secondary'>{% if r.active %}خاموش کن{% else %}روشن کن{% endif %}</button></form>
-<form method='post' action='/admin/reseller/{{ r.id }}/delete' style='display:inline'><button class='btn danger'>حذف</button></form></td></tr>
-{% else %}
-<tr><td colspan='5' class='muted'>هنوز نماینده‌ای ثبت نشده است.</td></tr>
-{% endfor %}
-</tbody></table>
-<h3 style='margin-top:16px'>افزودن نماینده</h3>
-<form method='post' action='/admin/reseller/new'>
-<div class='field'><label>آیدی عددی تلگرام</label><input name='telegram_id' inputmode='numeric' required></div>
-<div class='field'><label>درصد تخفیف (۰ تا ۱۰۰)</label><input name='discount_percent' inputmode='numeric' value='10' required></div>
-<div class='field'><label>یادداشت (اختیاری)</label><input name='note'></div>
-<button class='btn primary'>افزودن</button>
-</form></div>
-""").render(resellers=resellers)
-        title = "نمایندگان فروش"
     elif section=="gateways":
         card_number, card_owner = card_details()
         connection = get_db()
@@ -1201,49 +1179,17 @@ async def web_runtime_support(request: Request):
     return RedirectResponse("/admin?section=runtime&flash=" + quote("شناسه پشتیبانی ذخیره شد."), status_code=303)
 
 
-@app.post("/admin/reseller/new")
-async def web_reseller_new(request: Request):
+@app.post("/admin/runtime/reseller-panel")
+async def web_runtime_reseller_panel(request: Request):
+    """Edit the reseller-panel message shown behind the Telegram button."""
     if not web_guard(request):
         return RedirectResponse("/admin", status_code=303)
     form = await request.form()
-    telegram_id = str(form.get("telegram_id") or "").strip()
-    note = str(form.get("note") or "").strip() or None
-    if not telegram_id.isdigit():
-        return RedirectResponse("/admin?section=resellers&flash=" + quote("آیدی باید عدد باشد."), status_code=303)
-    try:
-        discount = int(str(form.get("discount_percent") or "0"))
-    except ValueError:
-        return RedirectResponse("/admin?section=resellers&flash=" + quote("درصد تخفیف باید عدد باشد."), status_code=303)
-    if not 0 <= discount <= 100:
-        return RedirectResponse("/admin?section=resellers&flash=" + quote("درصد تخفیف باید بین ۰ تا ۱۰۰ باشد."), status_code=303)
-    add_reseller(int(telegram_id), discount_percent=discount, note=note)
-    return RedirectResponse("/admin?section=resellers&flash=" + quote("نماینده ذخیره شد."), status_code=303)
-
-
-@app.post("/admin/reseller/{reseller_id}/toggle")
-async def web_reseller_toggle(reseller_id: int, request: Request):
-    if not web_guard(request):
-        return RedirectResponse("/admin", status_code=303)
-    connection = get_db()
-    try:
-        connection.execute("UPDATE resellers SET active = CASE active WHEN 1 THEN 0 ELSE 1 END WHERE id = ?", (reseller_id,))
-        connection.commit()
-    finally:
-        connection.close()
-    return RedirectResponse("/admin?section=resellers&flash=" + quote("وضعیت نماینده عوض شد."), status_code=303)
-
-
-@app.post("/admin/reseller/{reseller_id}/delete")
-async def web_reseller_delete(reseller_id: int, request: Request):
-    if not web_guard(request):
-        return RedirectResponse("/admin", status_code=303)
-    connection = get_db()
-    try:
-        connection.execute("DELETE FROM resellers WHERE id = ?", (reseller_id,))
-        connection.commit()
-    finally:
-        connection.close()
-    return RedirectResponse("/admin?section=resellers&flash=" + quote("نماینده حذف شد."), status_code=303)
+    panel_text = str(form.get("panel_text") or "").strip()
+    if not panel_text:
+        return RedirectResponse("/admin?section=runtime&flash=" + quote("متن خالی است."), status_code=303)
+    set_bot_setting("reseller_panel_text", panel_text)
+    return RedirectResponse("/admin?section=runtime&flash=" + quote("متن پنل نمایندگی ذخیره شد."), status_code=303)
 
 
 @app.post("/admin/gateways/card")
@@ -2919,6 +2865,17 @@ def init_database():
         """
     )
 
+    # متن دکمه/پنل نمایندگی؛ ادمین در وب‌پنل ویرایش می‌کند و در تلگرام نمایش داده می‌شود.
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS bot_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
     # درگاه‌های پرداخت جانبی (groundwork): crypto و سرویس‌های ریالی دیگر؛
     # تا وقتی enabled=0 باشد از دید کاربر پنهان‌اند و فقط کارت‌به‌کارت فعال است.
     connection.execute(
@@ -3052,6 +3009,7 @@ HOME_BUTTONS = {
     "tutorial": "📚 آموزش اتصال",
     "support": "🆘 پشتیبانی",
     "account": "👤 حساب کاربری",
+    "panel-reseller": "🏷 پنل نمایندگی",
 }
 HOME_DEFAULT_LAYOUT = {"order": list(HOME_BUTTONS), "columns": 2}
 
@@ -3982,6 +3940,40 @@ def get_user_approved_orders(telegram_id: int):
 
     connection.close()
     return orders
+
+
+def get_bot_setting(key: str, default: str = "") -> str:
+    connection = get_db()
+    try:
+        row = connection.execute("SELECT value FROM bot_settings WHERE key = ?", (key,)).fetchone()
+    finally:
+        connection.close()
+    return row["value"] if row else default
+
+
+def set_bot_setting(key: str, value: str) -> None:
+    connection = get_db()
+    try:
+        connection.execute(
+            "INSERT INTO bot_settings (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, value, now_text()),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+RESELLER_PANEL_DEFAULT = (
+    "🏷 <b>پنل نمایندگی</b>\n\n"
+    "با خرید پنل نمایندگی می‌توانی با تخفیف ویژه کانفیگ بفروشی.\n"
+    "برای شروع با پشتیبانی در تماس باش:"
+)
+
+
+def reseller_panel_text() -> str:
+    """The reseller-panel message body; the admin customises it in the panel."""
+    return get_bot_setting("reseller_panel_text", RESELLER_PANEL_DEFAULT)
 
 
 def add_reseller(telegram_id: int, discount_percent: int, note: str | None = None) -> int | None:
@@ -9715,11 +9707,35 @@ async def tutorial_client_callback(
     await callback.answer()
 
 
+@dp.message(F.text == HOME_BUTTONS["panel-reseller"])
+async def reseller_panel_handler(message: Message):
+    """'پنل نمایندگی': an admin-authored text plus the support contact."""
+    save_user(message.from_user)
+    text = reseller_panel_text()
+    support_label = support_identity()
+    if support_label:
+        link = f"https://t.me/{support_label.lstrip('@')}"
+        text += f'\n<a href="{html.escape(link)}">{html.escape(support_label)}</a>'
+    await message.answer(
+        text,
+        reply_markup=get_main_keyboard(),
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+
+
 @dp.message(F.text == "🆘 پشتیبانی")
+def support_identity() -> str:
+    """The identity behind the support button, read live from the env."""
+    username = os.getenv("SUPPORT_USERNAME", "").strip()
+    support_id = os.getenv("SUPPORT_ID", "").strip()
+    return username or support_id
+
+
 async def support_handler(
     message: Message,
 ):
-    support_label = SUPPORT_USERNAME or SUPPORT_ID
+    support_label = support_identity()
     if support_label:
         link = f"https://t.me/{support_label.lstrip('@')}"
         await message.answer(
@@ -9733,7 +9749,7 @@ async def support_handler(
         return
 
     await message.answer(
-        "🆘 برای پشتیبانی، پیام خود را همین‌جا ارسال کن.",
+        "🆘 پشتیبانی هنوز تنظیم نشده است؛ بعداً دوباره امتحان کن.",
         reply_markup=get_main_keyboard(),
     )
 

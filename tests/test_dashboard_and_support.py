@@ -104,8 +104,8 @@ def test_support_handler_shows_the_id_link(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "DATABASE_FILE", tmp_path / "supid.db")
     bot.init_database()
     monkeypatch.setattr(bot, "main_keyboard", bot.get_main_keyboard())
-    monkeypatch.setattr(bot, "SUPPORT_USERNAME", "")
-    monkeypatch.setattr(bot, "SUPPORT_ID", "6680008324")
+    monkeypatch.setenv("SUPPORT_USERNAME", "")
+    monkeypatch.setenv("SUPPORT_ID", "6680008324")
     message = type("M", (), {})()
     message.from_user = type("U", (), {"id": 7, "username": "u", "first_name": "U"})()
     message.text = "🆘 پشتیبانی"
