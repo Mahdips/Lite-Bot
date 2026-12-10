@@ -10,6 +10,7 @@
 |---|---|---|
 | **سرور لینوکسی** (VPS یا سرور اختصاصی Ubuntu/Debian) | کسی که سرور خودش را دارد و کنترل کامل می‌خواهد | [آموزش نصب روی سرور](#آموزش-نصب-روی-سرور) |
 | **Railway** | کسی که سرور ندارد و می‌خواهد بدون مدیریت سرور اجرا کند | ریپوی [Lite-Bot-Railway](https://github.com/Mahdips/Lite-Bot-Railway) |
+| **هاست اشتراکی cPanel** | پلن «هاست مخصوص بات تلگرام» بدون دسترسی root | [آموزش نصب روی cPanel](#نصب-روی-هاست-اشتراکی-cpanel-بدون-root) |
 
 کد هر دو یکی است.
 
@@ -121,6 +122,70 @@ curl -fsSL https://raw.githubusercontent.com/Mahdips/Lite-Bot/main/install.sh | 
 - بک‌آپ خودکار **روزی یک‌بار** به تلگرام ادمین‌ها فرستاده می‌شود. برای تغییر: `BACKUP_INTERVAL_HOURS` در `.env`
 - بک‌آپ دستی: دکمه‌ی «💾 بک‌آپ دیتابیس» در ربات، یا بخش «بک‌آپ» در وب‌پنل
 - برای انتقال به سرور دیگر، فایل بک‌آپ را در وب‌پنل جدید «بازیابی» کن
+
+## نصب روی هاست اشتراکی cPanel (بدون root)
+
+دستور `install.sh` روی هاست cPanel کار نمی‌کند (root و systemd نمی‌دهند). اینجا نصب دستی است و به‌جای systemd، یک cron هر دقیقه سلامت ربات را چک می‌کند.
+
+> قبل از خرید از پشتیبانی هاست این سه را بپرس: «پروسه‌ی Python که با ترمینال بالا می‌آورم، ۲۴ ساعته زنده می‌ماند؟»، «خروجی به `api.telegram.org` آزاد است؟»، «کدام نسخه‌ی Python؟» (۳٫۱۰ به بالا لازم است).
+
+### ۱) فایل‌ها و محیط
+
+در ترمینال هاست (یا SSH):
+
+```bash
+git clone https://github.com/Mahdips/Lite-Bot.git ~/litebot
+cd ~/litebot
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp .env.example .env
+```
+
+### ۲) تنظیم `.env`
+
+حداقل این‌ها را در `.env` بگذار:
+
+```
+BOT_TOKEN=توکن_ربات
+ADMIN_IDS=آیدی_عددی_تو
+WEB_ADMIN_PASSWORD=رمز_قوی
+WEB_HOST=127.0.0.1
+WEB_PORT=8090
+DATABASE_FILE=/home/USER/litebot/bot.db   # مسیر کامل خانه‌ی خودت
+```
+
+اگر هاست خروجی به تلگرام را مسدود کرده و یک پروکسی داری، `TELEGRAM_PROXY=…` را هم اضافه کن.
+
+### ۳) اجرا و نگه‌داری
+
+```bash
+chmod +x host-start.sh start.sh
+./start.sh --with-bot          # اولین اجرا و دیدن لاگ؛ با Ctrl+Z و bg یا screen به پس‌زمینه بفرست
+```
+
+بعد در cPanel ← **Cron Jobs** این خط را اضافه کن (هر دقیقه):
+
+```cron
+* * * * * cd /home/USER/litebot && ./host-start.sh >> watchdog.log 2>&1
+```
+
+از این به بعد اگر ربات خاموش شود، cron تا یک دقیقه بعد آن را بالا می‌آورد.
+
+### ۴) باز کردن وب‌پنل
+
+هاست معمولاً پورت 8090 را نبسته، ولی بهتر است از تونل SSH برو:
+
+```bash
+ssh -L 8090:127.0.0.1:8090 USER@HOST
+```
+
+و در مرورگر خودت `http://127.0.0.1:8090/admin` را باز کن.
+
+### تفاوت‌ها نسبت به سرور
+
+- دکمه‌های Start/Stop و «حذف سرویس Bot» در پنل مخفی‌اند (systemd وجود ندارد)؛ بقیه‌ی پنل کامل کار می‌کند.
+- `sudo litebot-menu` وجود ندارد؛ لاگ‌ها در `~/litebot/litebot.log` و `watchdog.log` است.
+- به‌روزرسانی: `git pull` و بعد دوباره `pip install -r requirements.txt` و اجرای دوباره.
 
 ## اجرای دستی برای توسعه
 
