@@ -804,11 +804,14 @@ async def web_admin(request: Request):
         body=_JINJA.from_string("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table|safe }}" + "</div>").render(table=_JINJA.from_string("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td><span class='badge info'>{{{'xui':'3x-ui','pasarguard':'PasarGuard'}.get(r['panel_type'],'3x-ui')}}</span></td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
     elif section=="products":
         ensure_product_columns(connection)
-        rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.sort_order asc, products.id desc").fetchall()
+        try:
+            rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.sort_order asc, products.id desc").fetchall()
+        except sqlite3.OperationalError:
+            rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
         rows = [dict(r) for r in rows]  # sqlite3.Row is read-only; the plan cells are added below
         for r in rows:
-            r["sort_view"] = r["sort_order"] if r["sort_order"] is not None else 100
-            if r["kind"] == "custom":
+            r["sort_view"] = r.get("sort_order") if r.get("sort_order") is not None else 100
+            if r.get("kind", "product") == "custom":
                 r["plan_incomplete"] = r["max_volume_gb"] is None or r["max_days"] is None or r["price_per_gb"] is None
                 r["plan_days"] = f"۱ تا {fa_number(r['max_days'])} روز" if r["max_days"] is not None else "—"
                 r["plan_volume"] = (
@@ -2860,7 +2863,10 @@ def ensure_product_columns(connection) -> None:
     page then died with KeyError. This adds any missing column on the spot and
     backfills the defaults, and is cheap to call again.
     """
-    existing = {row[1] for row in connection.execute("PRAGMA table_info(products)")}
+    try:
+        existing = {row[1] for row in connection.execute("PRAGMA table_info(products)")}
+    except sqlite3.Error:
+        return
     for column, definition in PRODUCT_REQUIRED_COLUMNS:
         if column in existing:
             continue
