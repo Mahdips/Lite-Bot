@@ -42,6 +42,9 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     FSInputFile,
     BufferedInputFile,
+    LabeledPrice,
+    PreCheckoutQuery,
+    SuccessfulPayment,
 )
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
@@ -767,6 +770,10 @@ async def web_admin(request: Request):
             connection.close()
         providers = [dict(row) for row in provider_rows]
         body = _JINJA.from_string("""
+<div class='card'><h2>⭐ Telegram Stars</h2><p class='muted'>قیمت هر ۱۰۰۰ تومان به چند ستاره تبدیل می‌شود؛ دکمه‌ی پرداخت با استارز وقتی نرخ بیشتر از صفر باشد نمایش داده می‌شود.</p>
+<form method='post' action='/admin/gateways/stars'>
+<div class='field'><label>هر ۱۰۰۰ تومان = چند ستاره</label><input name='stars_rate' value='{{ stars_rate }}' inputmode='numeric' min='1' required></div>
+<div class='form-actions'><button class='btn'>ذخیره نرخ استارز</button></div></form></div>
 <div class='card'><h2>💳 کارت‌به‌کارت</h2><p class='muted'>روش پیش‌فرض و همیشه فعال. این جزئیات روی رسید خرید نمایش داده می‌شود.</p>
 <form method='post' action='/admin/gateways/card'>
 <div class='field'><label>شماره کارت (۱۶ رقم)</label><input name='card_number' value='{{ card_number }}' inputmode='numeric' required></div>
@@ -790,7 +797,7 @@ async def web_admin(request: Request):
 <div class='field'><label>پیکربندی JSON (مثل {"api_key": "..."})</label><textarea name='config_json' rows='3' placeholder='{}'></textarea></div>
 <button class='btn primary'>افزودن</button>
 </form></div>
-""").render(card_number=card_number, card_owner=card_owner, providers=providers)
+""").render(card_number=card_number, card_owner=card_owner, stars_rate=stars_rate(), providers=providers)
         title = "درگاه‌های پرداخت"
     elif section=="panels":
         rows=connection.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
@@ -884,7 +891,7 @@ async def web_panel_edit(panel_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con=get_db(); panel=con.execute("select id,name,base_url,subscription_url,active,panel_type from xui_panels where id=?", (panel_id,)).fetchone(); con.close()
     if not panel: return web_render("panels", "پنل پیدا نشد", "<div class='card'>پنل وجود ندارد.</div>", request)
-    body=_JINJA.from_string("""<div class='card'><h2>ویرایش پنل</h2><p class='muted'>API Token برای امنیت قابل مشاهده نیست؛ اگر خالی بماند، همان مقدار قبلی حفظ می‌شود.</p><form method='post' class='form-grid'><div class='field'><label>نام پنل</label><input name='name' value='{{p['name']}}' required></div><div class='field'><label>آدرس پنل</label><input name='base_url' value='{{p['base_url']}}' required></div>{% if p['panel_type'] != 'pasarguard' %}<div class='field'><label>لینک Subscription نمونه</label><input name='subscription_url' value='{{p['subscription_url'] or ''}}' required></div>{% endif %}<div class='field'><label>API Token جدید (اختیاری)</label><input name='api_token' type='password' placeholder='بدون تغییر'></div><div class='field'><label>وضعیت</label><select name='active'><option value='1' {% if p['active'] %}selected{% endif %}>فعال</option><option value='0' {% if not p['active'] %}selected{% endif %}>غیرفعال</option></select></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>""").render(p=panel)
+    body=_JINJA.from_string("""<div class='card'><h2>ویرایش پنل</h2><p class='muted'>API Token برای امنیت قابل مشاهده نیست؛ اگر خالی بماند، همان مقدار قبلی حفظ می‌شود.</p><form method='post' class='form-grid'><div class='field'><label>نام پنل</label><input name='name' value='{{p['name']}}' required></div><div class='field'><label>آدرس پنل</label><input name='base_url' value='{{p['base_url']}}' required></div><div class='field'><label>لینک Subscription نمونه {% if p['panel_type'] == 'pasarguard' %}(اختیاری){% endif %}</label><input name='subscription_url' value='{{p['subscription_url'] or ''}}' {% if p['panel_type'] != 'pasarguard' %}required{% endif %}><div class='hint'>یک لینک ساب از همین پنل کپی کن؛ می‌توانی از {sub_id} در قالب استفاده کنی.</div></div><div class='field'><label>API Token جدید (اختیاری)</label><input name='api_token' type='password' placeholder='بدون تغییر'></div><div class='field'><label>وضعیت</label><select name='active'><option value='1' {% if p['active'] %}selected{% endif %}>فعال</option><option value='0' {% if not p['active'] %}selected{% endif %}>غیرفعال</option></select></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>""").render(p=panel)
     return web_render("panels", "ویرایش پنل", body, request)
 
 @app.post("/admin/panel/{panel_id}/edit")
@@ -942,8 +949,12 @@ async def web_panel_inbounds(panel_id: int, request: Request):
     if not panel: return {"ok": False, "message": "پنل پیدا نشد."}
     try:
         items = await panel_client(panel).list_inbounds()
-    except XUIError:
-        return {"ok": False, "message": "دریافت inboundهای پنل ناموفق بود."}
+    except XUIError as error:
+        detail = str(error).strip() or "دریافت inboundهای پنل ناموفق بود."
+        return {"ok": False, "message": detail}
+    except Exception as error:
+        print("خطا در دریافت inboundها:", error, flush=True)
+        return {"ok": False, "message": "اتصال به پنل برقرار نشد؛ آدرس و API Key را در ویرایش پنل چک کن."}
     return {"ok": True, "items": items}
 
 @app.post("/admin/panel/{panel_id}/category/new")
@@ -1045,6 +1056,10 @@ async def web_product_new(request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con=get_db(); categories=con.execute("select id,name,panel_id from categories where active=1 order by name").fetchall(); con.close()
     options="".join(f"<option value='{c['id']}'>{html.escape(c['name'])} (پنل {c['panel_id']})</option>" for c in categories)
+    if not categories:
+        # The dropdown alone would look like a bug; point at the missing step.
+        body=f"""<div class='card'><h2>افزودن محصول پنلی</h2><div class='empty'><div class='ic'>🗂</div>اول یک «مدل inbound» (دسته‌بندی) بساز؛ محصول به آن وصل می‌شود و inboundها از پنل کشیده می‌شوند.</div><div class='actions'><a class='btn' href='/admin/category/new'>＋ افزودن دسته‌بندی و انتخاب Inbound</a><a class='btn secondary' href='/admin?section=panels'>رفتن به پنل‌ها</a></div></div>"""
+        return web_render("products", "افزودن محصول پنلی", body, request)
     body=f"""<div class='card'><h2>افزودن محصول پنلی</h2><p class='muted'>محصول فقط به مدل inbound وصل می‌شود و موجودی دستی ندارد.</p><form method='post' class='form-grid'><div class='field'><label>نام محصول</label><input name='name' required></div><div class='field'><label>مدت (روز)</label><input name='duration_days' type='number' min='1' required></div><div class='field'><label>حجم (GB)</label><input name='volume_gb' type='number' min='0.01' step='0.01' required></div><div class='field'><label>قیمت (تومان)</label><input name='price' type='number' min='0' step='1' required></div><div class='field'><label>مدل inbound</label><select name='category_id' required><option value=''>انتخاب کن</option>{options}</select></div><div class='form-actions'><button class='btn'>ذخیره محصول</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
     return web_render("products", "افزودن محصول پنلی", body, request)
 
@@ -1300,6 +1315,22 @@ async def web_gateways_card(request: Request):
     return RedirectResponse("/admin?section=gateways&flash=" + quote("جزئیات کارت ذخیره شد."), status_code=303)
 
 
+@app.post("/admin/gateways/stars")
+async def web_gateways_stars(request: Request):
+    """The admin sets how many Stars each 1000 toman costs."""
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    try:
+        rate = int(float(str(form.get("stars_rate") or "").strip()))
+    except ValueError:
+        rate = 0
+    if rate < 1:
+        return RedirectResponse("/admin?section=gateways&flash=" + quote("نرخ باید عددی بیشتر از صفر باشد."), status_code=303)
+    set_bot_setting(STARS_RATE_SETTING, str(rate))
+    return RedirectResponse("/admin?section=gateways&flash=" + quote("نرخ استارز ذخیره شد."), status_code=303)
+
+
 @app.post("/admin/gateways/provider/new")
 async def web_gateway_provider_new(request: Request):
     """Register a gateway; it stays disabled until toggled on."""
@@ -1481,6 +1512,51 @@ def help_text() -> str:
     if SUPPORT_USERNAME:
         text += f"\n🆘 <b>پشتیبانی</b> — {html.escape(SUPPORT_USERNAME)}"
     return text
+
+
+STARS_RATE_SETTING = "stars_rate"
+STARS_RATE_DEFAULT = 2  # Stars per 1000 toman
+
+
+def stars_rate() -> int:
+    """Stars per 1000 toman, set in the web panel; a broken value falls back."""
+    try:
+        rate = int(float(get_bot_setting(STARS_RATE_SETTING, str(STARS_RATE_DEFAULT))))
+    except (TypeError, ValueError):
+        rate = STARS_RATE_DEFAULT
+    return rate if rate > 0 else STARS_RATE_DEFAULT
+
+
+def stars_for_amount(amount_toman):
+    """The invoice price in Stars. XTR invoices take integers; rounding is
+    HALF UP so the shop never loses the half on a .5, and a tiny price never
+    rounds down to an unpayable zero."""
+    from decimal import Decimal, ROUND_HALF_UP
+
+    try:
+        amount = float(amount_toman)
+    except (TypeError, ValueError):
+        return None
+    if amount <= 0:
+        return None
+    stars = Decimal(str(amount)) / 1000 * Decimal(str(stars_rate()))
+    return max(1, int(stars.to_integral_value(rounding=ROUND_HALF_UP)))
+
+
+def stars_for_order(order):
+    return stars_for_amount(order["amount"]) if order else None
+
+
+def stars_pre_checkout_payload_ok(payload: str) -> bool:
+    """Only 'order:<id>' with a live, unpaid order passes."""
+    if not payload.startswith("order:"):
+        return False
+    try:
+        order_id = int(payload.split(":", 1)[1])
+    except ValueError:
+        return False
+    order = get_order(order_id)
+    return order is not None and order["status"] == "pending_payment"
 
 
 def detect_panel_address() -> str:
@@ -2931,7 +3007,7 @@ def init_database():
     # تغییر یا حذف محصول بعدی روی سفارش‌های قدیمی اثر نگذارد.
 
     # افزودن ستون‌های اشتراک برای دیتابیس‌های قدیمی
-    for column in ("subscription_url", "sub_id", "duration_days", "volume_gb"):
+    for column in ("subscription_url", "sub_id", "duration_days", "volume_gb", "stars_paid", "stars_charge_id"):
         try:
             connection.execute(f"ALTER TABLE orders ADD COLUMN {column} TEXT")
             connection.commit()
@@ -3635,6 +3711,15 @@ def buy_payment_method_keyboard(order_id: int, wallet_ok: bool = True):
             InlineKeyboardButton(
                 text="👛 پرداخت با کیف پول",
                 callback_data=(f"pay_wallet:{order_id}"),
+            ),
+        ])
+    order = get_order(order_id)
+    stars = stars_for_order(order)
+    if stars:
+        rows.append([
+            InlineKeyboardButton(
+                text=f"⭐ پرداخت با استارز ({fa_number(stars)} ستاره)",
+                callback_data=f"pay_stars:{order_id}",
             ),
         ])
     for provider in enabled_payment_providers():
@@ -9490,6 +9575,112 @@ async def pay_gateway_callback(callback: CallbackQuery, bot=None):
         await callback.answer("این درگاه هنوز پیکربندی نشده است؛ کارت‌به‌کارت را انتخاب کن.", show_alert=True)
         return
     await callback.answer("درگاه انتخاب شد؛ ادامه‌ی پرداخت به‌زودی فعال می‌شود.", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("pay_stars:"))
+async def pay_stars_callback(callback: CallbackQuery):
+    """'⭐ پرداخت با استارز' pressed: send the XTR invoice for this order."""
+    raw = callback.data.split(":", 1)[1]
+    if not raw.isdigit():
+        await callback.answer("سفارش نامعتبر است.", show_alert=True)
+        return
+    order_id = int(raw)
+    order = get_order(order_id)
+    if order is None or order["telegram_id"] != callback.from_user.id:
+        await callback.answer("این سفارش متعلق به شما نیست.", show_alert=True)
+        return
+    if order["status"] != "pending_payment":
+        await callback.answer("این سفارش قبلاً پردازش شده است.", show_alert=True)
+        return
+    stars = stars_for_order(order)
+    if stars is None:
+        await callback.answer("قیمت این سفارش قابل تبدیل به استارز نیست؛ کارت‌به‌کارت را انتخاب کن.", show_alert=True)
+        return
+    try:
+        await callback.message.answer_invoice(
+            title=(order["product_name"] or "خرید اشتراک")[:28],
+            description=f"پرداخت سفارش #{order_id} با استارز تلگرام",
+            payload=f"order:{order_id}",
+            currency="XTR",
+            prices=[LabeledPrice(label="مبلغ سفارش", amount=stars)],
+        )
+        await callback.answer()
+    except Exception as error:
+        print("خطا در ارسال فاکتور استارز:", error, flush=True)
+        await callback.answer("ارسال فاکتور ناموفق بود؛ دوباره امتحان کن یا کارت‌به‌کارت را بزن.", show_alert=True)
+
+
+@dp.pre_checkout_query()
+async def stars_pre_checkout(query: PreCheckoutQuery):
+    """Telegram asks for approval before charging the customer's Stars."""
+    if stars_pre_checkout_payload_ok(query.invoice_payload):
+        await query.answer(ok=True)
+        return
+    await query.answer(ok=False, error_message="این سفارش دیگر معتبر نیست؛ دوباره از «🛒 خرید اشتراک» شروع کن.")
+
+
+async def finalize_stars_payment(order_id: int, stars: int, charge_id: str) -> None:
+    """The customer paid: provision through the same path as the wallet, without
+    touching the wallet balance (Telegram already took the money)."""
+    order = get_order(order_id)
+    if order is None or order["status"] != "pending_payment":
+        return
+    connection = get_db()
+    try:
+        connection.execute(
+            "UPDATE orders SET status='provisioning', stars_paid=?, stars_charge_id=? WHERE id=?",
+            (stars, charge_id, order_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    try:
+        if order["category_id"] is not None:
+            result = await pay_xui_order_with_wallet(order_id)
+        else:
+            result = pay_order_with_wallet(order_id=order_id)
+        delivered = await deliver_product_safely(result)
+        print(f"Stars order #{order_id}: provisioned, delivered={delivered}", flush=True)
+    except Exception as error:
+        # provisioning failed after the money arrived: put the order back for
+        # the admin to handle manually instead of dropping a paid order
+        connection = get_db()
+        try:
+            connection.execute("UPDATE orders SET status='pending_admin' WHERE id=?", (order_id,))
+            connection.commit()
+        finally:
+            connection.close()
+        await notify_admins(
+            "⚠️ سفارش #" + str(order_id) + " با استارز پرداخت شد ولی ساخت اشتراک ناموفق بود؛ "
+            "برای بررسی دستی به صف ادمین رفت.\nخطا: " + html.escape(str(error)[:200]),
+        )
+        print(f"Stars order #{order_id}: provisioning failed: {error}", flush=True)
+
+
+@dp.message(F.successful_payment)
+async def stars_successful_payment(message: Message):
+    """Telegram confirmed the charge: finish the order."""
+    payment = message.successful_payment
+    payload = payment.invoice_payload or ""
+    if not payload.startswith("order:"):
+        return
+    try:
+        order_id = int(payload.split(":", 1)[1])
+    except ValueError:
+        return
+    order = get_order(order_id)
+    if order is None:
+        return
+    await finalize_stars_payment(
+        order_id,
+        int(payment.total_amount),
+        payment.telegram_payment_charge_id,
+    )
+    await message.answer(
+        "✅ پرداخت با استارز انجام شد؛ اشتراک در حال ساخته‌شدن است.\n"
+        "لینک را از «📦 اشتراک‌های من» می‌گیری.",
+        reply_markup=get_main_keyboard(),
+    )
 
 
 async def pay_card_callback(
