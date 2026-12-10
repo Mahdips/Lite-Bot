@@ -42,9 +42,6 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     FSInputFile,
     BufferedInputFile,
-    LabeledPrice,
-    PreCheckoutQuery,
-    SuccessfulPayment,
 )
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
@@ -458,7 +455,7 @@ async def web_runtime_config(request: Request):
                 restarted.append(service_key)
             else:
                 failed = True
-        except (OSError, subprocess.SubprocessTimeoutExpired):
+        except (OSError, subprocess.SubprocessError):  # TimeoutExpired is a SubprocessError
             failed = True
     if failed and not restarted:
         return RedirectResponse("/admin?section=runtime&flash=" + quote("تنظیمات ذخیره شد ولی restart سرویس‌ها ناموفق بود؛ دسترسی sudoers را بررسی کن."), status_code=303)
@@ -649,7 +646,7 @@ async def web_backup_upload(request: Request, file: UploadFile):
                             capture_output=True,
                             timeout=20,
                         )
-                    except (OSError, subprocess.SubprocessTimeoutExpired):
+                    except (OSError, subprocess.SubprocessError):  # TimeoutExpired is a SubprocessError
                         pass
         else:
             message = "فایل آپلود شد ولی معتبر نبود یا بازیابی انجام نشد."
@@ -697,7 +694,7 @@ async def web_backup_restore(name: str, request: Request):
                         capture_output=True,
                         timeout=20,
                     )
-                except (OSError, subprocess.SubprocessTimeoutExpired):
+                except (OSError, subprocess.SubprocessError):  # TimeoutExpired is a SubprocessError
                     pass
     else:
         message = "بازیابی انجام نشد. فایل بک‌آپ معتبر نیست یا دیتابیس در دسترس نیست."
@@ -755,11 +752,11 @@ async def web_admin(request: Request):
         masked_token = "تنظیم شده (مخفی)" if env_values.get("BOT_TOKEN") else "تنظیم نشده"
         masked_password = "تنظیم شده (مخفی)" if env_values.get("WEB_ADMIN_PASSWORD") else "تنظیم نشده"
         masked_ids = "تنظیم شده (مخفی)" if env_values.get("ADMIN_IDS") else "تنظیم نشده"
-        body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><h2 style='margin-top:18px'>پشتیبانی</h2><p class='muted'>شناسه‌ای که با دکمه‌ی «🆘 پشتیبانی» به کاربران نمایش داده می‌شود. یکی از دو مقدار کافی است؛ username اولویت دارد.</p><div class='field'><label>آیدی عددی تلگرام پشتیبان (SUPPORT_ID)</label><input name='support_id' inputmode='numeric' placeholder='مثلاً 6680008324' value='{{ support_id }}'></div><div class='field'><label>یوزرنیم پشتیبان (SUPPORT_USERNAME، بدون @)</label><input name='support_username' placeholder='مثلاً mahdi_support' value='{{ support_username }}'></div>
+        body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2>{% if container %}<p class='muted'>این پنل روی یک پلتفرم کانتینری اجرا می‌شود و سرویس‌ها را خودِ پلتفرم مدیریت می‌کند؛ دکمه‌های Start/Stop و حذف سرویس اینجا در دسترس نیستند. برای اعمال تغییر توکن یا رمز، در Railway متغیر را عوض کن و Redeploy بزن.</p><div class='table-wrap'><table><tr><th>بخش</th><th>وضعیت</th></tr><tr><td>ربات تلگرام</td><td><span class='badge'>در حال اجرا (همین پروسه)</span></td></tr><tr><td>وب‌پنل</td><td><span class='badge'>در حال اجرا (همین پروسه)</span></td></tr></table></div>{% else %}<p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div>{% endif %}</div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><h2 style='margin-top:18px'>پشتیبانی</h2><p class='muted'>شناسه‌ای که با دکمه‌ی «🆘 پشتیبانی» به کاربران نمایش داده می‌شود. یکی از دو مقدار کافی است؛ username اولویت دارد.</p><div class='field'><label>آیدی عددی تلگرام پشتیبان (SUPPORT_ID)</label><input name='support_id' inputmode='numeric' placeholder='مثلاً 6680008324' value='{{ support_id }}'></div><div class='field'><label>یوزرنیم پشتیبان (SUPPORT_USERNAME، بدون @)</label><input name='support_username' placeholder='مثلاً mahdi_support' value='{{ support_username }}'></div>
 <h2 style='margin-top:18px'>🏷 نام برند</h2><p class='muted'>نامی که مشتری در پیام خوش‌آمد، راهنما و عنوان وب‌پنل می‌بیند. نام خودِ ربات به مشتری نشان داده نمی‌شود؛ هر برندی که می‌خواهی اینجا بنویس.</p>
 <div class='field'><label>نام برند (خالی = «ربات»)</label><input name='brand_name' maxlength='40' value='{{ brand_value }}' placeholder='مثلاً Hyper VPN'></div>
 <h2 style='margin-top:18px'>🏷 پنل نمایندگی</h2><p class='muted'>متن دکمه‌ی «پنل نمایندگی» در ربات؛ لینک پشتیبانی خودکار ته همین متن اضافه می‌شود.</p>
-<div class='field'><label>متن پنل نمایندگی (HTML ساده مجاز است)</label><textarea name='reseller_panel_text' rows='5'>{{ reseller_panel_text }}</textarea></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"), reseller_panel_text=reseller_panel_text(), brand_value=get_bot_setting(BRAND_SETTING, ""))
+<div class='field'><label>متن پنل نمایندگی (HTML ساده مجاز است)</label><textarea name='reseller_panel_text' rows='5'>{{ reseller_panel_text }}</textarea></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, container=IS_CONTAINER_PLATFORM, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"), reseller_panel_text=reseller_panel_text(), brand_value=get_bot_setting(BRAND_SETTING, ""))
         title="کنترل Bot و تنظیمات"
     elif section=="gateways":
         card_number, card_owner = card_details()
@@ -770,10 +767,6 @@ async def web_admin(request: Request):
             connection.close()
         providers = [dict(row) for row in provider_rows]
         body = _JINJA.from_string("""
-<div class='card'><h2>⭐ Telegram Stars</h2><p class='muted'>قیمت هر ۱۰۰۰ تومان به چند ستاره تبدیل می‌شود؛ دکمه‌ی پرداخت با استارز وقتی نرخ بیشتر از صفر باشد نمایش داده می‌شود.</p>
-<form method='post' action='/admin/gateways/stars'>
-<div class='field'><label>هر ۱۰۰۰ تومان = چند ستاره</label><input name='stars_rate' value='{{ stars_rate }}' inputmode='numeric' min='1' required></div>
-<div class='form-actions'><button class='btn'>ذخیره نرخ استارز</button></div></form></div>
 <div class='card'><h2>💳 کارت‌به‌کارت</h2><p class='muted'>روش پیش‌فرض و همیشه فعال. این جزئیات روی رسید خرید نمایش داده می‌شود.</p>
 <form method='post' action='/admin/gateways/card'>
 <div class='field'><label>شماره کارت (۱۶ رقم)</label><input name='card_number' value='{{ card_number }}' inputmode='numeric' required></div>
@@ -797,7 +790,7 @@ async def web_admin(request: Request):
 <div class='field'><label>پیکربندی JSON (مثل {"api_key": "..."})</label><textarea name='config_json' rows='3' placeholder='{}'></textarea></div>
 <button class='btn primary'>افزودن</button>
 </form></div>
-""").render(card_number=card_number, card_owner=card_owner, stars_rate=stars_rate(), providers=providers)
+""").render(card_number=card_number, card_owner=card_owner, providers=providers)
         title = "درگاه‌های پرداخت"
     elif section=="panels":
         rows=connection.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
@@ -1339,22 +1332,6 @@ async def web_gateways_card(request: Request):
     return RedirectResponse("/admin?section=gateways&flash=" + quote("جزئیات کارت ذخیره شد."), status_code=303)
 
 
-@app.post("/admin/gateways/stars")
-async def web_gateways_stars(request: Request):
-    """The admin sets how many Stars each 1000 toman costs."""
-    if not web_guard(request):
-        return RedirectResponse("/admin", status_code=303)
-    form = await request.form()
-    try:
-        rate = int(float(str(form.get("stars_rate") or "").strip()))
-    except ValueError:
-        rate = 0
-    if rate < 1:
-        return RedirectResponse("/admin?section=gateways&flash=" + quote("نرخ باید عددی بیشتر از صفر باشد."), status_code=303)
-    set_bot_setting(STARS_RATE_SETTING, str(rate))
-    return RedirectResponse("/admin?section=gateways&flash=" + quote("نرخ استارز ذخیره شد."), status_code=303)
-
-
 @app.post("/admin/gateways/provider/new")
 async def web_gateway_provider_new(request: Request):
     """Register a gateway; it stays disabled until toggled on."""
@@ -1433,7 +1410,22 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 # Railway (and other container platforms) have no systemd/sudo, so the
 # service-control helpers are unavailable there. Detect this once and let
 # the web panel degrade gracefully instead of crashing.
-IS_CONTAINER_PLATFORM = not os.path.exists("/etc/systemd/system")
+# Railway (and other container platforms) have no systemd/sudo, so the
+# service-control helpers are unavailable there. Decide by Railway's own
+# variables: the base image (Debian) ships an /etc/systemd/system directory,
+# so "no such directory" was true on the dev machine and false on Railway.
+def _detect_container_platform() -> bool:
+    if any(os.getenv(key) for key in (
+        "RAILWAY_ENVIRONMENT", "RAILWAY_PROJECT_ID", "RAILWAY_SERVICE_ID",
+        "RAILWAY_PUBLIC_DOMAIN", "RAILWAY_STATIC_URL",
+    )):
+        return True
+    if os.path.exists("/.dockerenv"):
+        return True
+    return not os.path.exists("/etc/systemd/system") and not os.path.exists("/usr/local/sbin/litebot-admin")
+
+
+IS_CONTAINER_PLATFORM = _detect_container_platform()
 
 STARTUP_NOTICE_SETTING = "startup_notice_sent"
 
@@ -1536,51 +1528,6 @@ def help_text() -> str:
     if SUPPORT_USERNAME:
         text += f"\n🆘 <b>پشتیبانی</b> — {html.escape(SUPPORT_USERNAME)}"
     return text
-
-
-STARS_RATE_SETTING = "stars_rate"
-STARS_RATE_DEFAULT = 2  # Stars per 1000 toman
-
-
-def stars_rate() -> int:
-    """Stars per 1000 toman, set in the web panel; a broken value falls back."""
-    try:
-        rate = int(float(get_bot_setting(STARS_RATE_SETTING, str(STARS_RATE_DEFAULT))))
-    except (TypeError, ValueError):
-        rate = STARS_RATE_DEFAULT
-    return rate if rate > 0 else STARS_RATE_DEFAULT
-
-
-def stars_for_amount(amount_toman):
-    """The invoice price in Stars. XTR invoices take integers; rounding is
-    HALF UP so the shop never loses the half on a .5, and a tiny price never
-    rounds down to an unpayable zero."""
-    from decimal import Decimal, ROUND_HALF_UP
-
-    try:
-        amount = float(amount_toman)
-    except (TypeError, ValueError):
-        return None
-    if amount <= 0:
-        return None
-    stars = Decimal(str(amount)) / 1000 * Decimal(str(stars_rate()))
-    return max(1, int(stars.to_integral_value(rounding=ROUND_HALF_UP)))
-
-
-def stars_for_order(order):
-    return stars_for_amount(order["amount"]) if order else None
-
-
-def stars_pre_checkout_payload_ok(payload: str) -> bool:
-    """Only 'order:<id>' with a live, unpaid order passes."""
-    if not payload.startswith("order:"):
-        return False
-    try:
-        order_id = int(payload.split(":", 1)[1])
-    except ValueError:
-        return False
-    order = get_order(order_id)
-    return order is not None and order["status"] == "pending_payment"
 
 
 def detect_panel_address() -> str:
@@ -3077,7 +3024,7 @@ def init_database():
     # تغییر یا حذف محصول بعدی روی سفارش‌های قدیمی اثر نگذارد.
 
     # افزودن ستون‌های اشتراک برای دیتابیس‌های قدیمی
-    for column in ("subscription_url", "sub_id", "duration_days", "volume_gb", "stars_paid", "stars_charge_id"):
+    for column in ("subscription_url", "sub_id", "duration_days", "volume_gb"):
         try:
             connection.execute(f"ALTER TABLE orders ADD COLUMN {column} TEXT")
             connection.commit()
@@ -3796,15 +3743,6 @@ def buy_payment_method_keyboard(order_id: int, wallet_ok: bool = True):
             InlineKeyboardButton(
                 text="👛 پرداخت با کیف پول",
                 callback_data=(f"pay_wallet:{order_id}"),
-            ),
-        ])
-    order = get_order(order_id)
-    stars = stars_for_order(order)
-    if stars:
-        rows.append([
-            InlineKeyboardButton(
-                text=f"⭐ پرداخت با استارز ({fa_number(stars)} ستاره)",
-                callback_data=f"pay_stars:{order_id}",
             ),
         ])
     for provider in enabled_payment_providers():
@@ -9593,7 +9531,6 @@ async def custom_config_duration(message: Message, state: FSMContext):
     )
 
 
-@dp.callback_query(F.data.startswith("buy:"))
 async def buy_product_by_id(message: Message, product):
     """Open the payment step (shared by the product list and the single-product shortcut)."""
     order, error = create_order(
@@ -9632,6 +9569,7 @@ async def buy_product_by_id(message: Message, product):
     )
 
 
+@dp.callback_query(F.data.startswith("buy:"))
 async def buy_product_callback(
     callback: CallbackQuery,
 ):
@@ -9666,7 +9604,6 @@ async def _dispatch_pay_gateway(callback: CallbackQuery):
     await pay_gateway_callback(callback)
 
 
-@dp.callback_query(F.data.startswith("pay_card:"))
 async def pay_gateway_callback(callback: CallbackQuery, bot=None):
     """User pressed a crypto/other gateway button.
 
@@ -9689,112 +9626,7 @@ async def pay_gateway_callback(callback: CallbackQuery, bot=None):
     await callback.answer("درگاه انتخاب شد؛ ادامه‌ی پرداخت به‌زودی فعال می‌شود.", show_alert=True)
 
 
-@dp.callback_query(F.data.startswith("pay_stars:"))
-async def pay_stars_callback(callback: CallbackQuery):
-    """'⭐ پرداخت با استارز' pressed: send the XTR invoice for this order."""
-    raw = callback.data.split(":", 1)[1]
-    if not raw.isdigit():
-        await callback.answer("سفارش نامعتبر است.", show_alert=True)
-        return
-    order_id = int(raw)
-    order = get_order(order_id)
-    if order is None or order["telegram_id"] != callback.from_user.id:
-        await callback.answer("این سفارش متعلق به شما نیست.", show_alert=True)
-        return
-    if order["status"] != "pending_payment":
-        await callback.answer("این سفارش قبلاً پردازش شده است.", show_alert=True)
-        return
-    stars = stars_for_order(order)
-    if stars is None:
-        await callback.answer("قیمت این سفارش قابل تبدیل به استارز نیست؛ کارت‌به‌کارت را انتخاب کن.", show_alert=True)
-        return
-    try:
-        await callback.message.answer_invoice(
-            title=(order["product_name"] or "خرید اشتراک")[:28],
-            description=f"پرداخت سفارش #{order_id} با استارز تلگرام",
-            payload=f"order:{order_id}",
-            currency="XTR",
-            prices=[LabeledPrice(label="مبلغ سفارش", amount=stars)],
-        )
-        await callback.answer()
-    except Exception as error:
-        print("خطا در ارسال فاکتور استارز:", error, flush=True)
-        await callback.answer("ارسال فاکتور ناموفق بود؛ دوباره امتحان کن یا کارت‌به‌کارت را بزن.", show_alert=True)
-
-
-@dp.pre_checkout_query()
-async def stars_pre_checkout(query: PreCheckoutQuery):
-    """Telegram asks for approval before charging the customer's Stars."""
-    if stars_pre_checkout_payload_ok(query.invoice_payload):
-        await query.answer(ok=True)
-        return
-    await query.answer(ok=False, error_message="این سفارش دیگر معتبر نیست؛ دوباره از «🛒 خرید اشتراک» شروع کن.")
-
-
-async def finalize_stars_payment(order_id: int, stars: int, charge_id: str) -> None:
-    """The customer paid: provision through the same path as the wallet, without
-    touching the wallet balance (Telegram already took the money)."""
-    order = get_order(order_id)
-    if order is None or order["status"] != "pending_payment":
-        return
-    connection = get_db()
-    try:
-        connection.execute(
-            "UPDATE orders SET status='provisioning', stars_paid=?, stars_charge_id=? WHERE id=?",
-            (stars, charge_id, order_id),
-        )
-        connection.commit()
-    finally:
-        connection.close()
-    try:
-        if order["category_id"] is not None:
-            result = await pay_xui_order_with_wallet(order_id)
-        else:
-            result = pay_order_with_wallet(order_id=order_id)
-        delivered = await deliver_product_safely(result)
-        print(f"Stars order #{order_id}: provisioned, delivered={delivered}", flush=True)
-    except Exception as error:
-        # provisioning failed after the money arrived: put the order back for
-        # the admin to handle manually instead of dropping a paid order
-        connection = get_db()
-        try:
-            connection.execute("UPDATE orders SET status='pending_admin' WHERE id=?", (order_id,))
-            connection.commit()
-        finally:
-            connection.close()
-        await notify_admins(
-            "⚠️ سفارش #" + str(order_id) + " با استارز پرداخت شد ولی ساخت اشتراک ناموفق بود؛ "
-            "برای بررسی دستی به صف ادمین رفت.\nخطا: " + html.escape(str(error)[:200]),
-        )
-        print(f"Stars order #{order_id}: provisioning failed: {error}", flush=True)
-
-
-@dp.message(F.successful_payment)
-async def stars_successful_payment(message: Message):
-    """Telegram confirmed the charge: finish the order."""
-    payment = message.successful_payment
-    payload = payment.invoice_payload or ""
-    if not payload.startswith("order:"):
-        return
-    try:
-        order_id = int(payload.split(":", 1)[1])
-    except ValueError:
-        return
-    order = get_order(order_id)
-    if order is None:
-        return
-    await finalize_stars_payment(
-        order_id,
-        int(payment.total_amount),
-        payment.telegram_payment_charge_id,
-    )
-    await message.answer(
-        "✅ پرداخت با استارز انجام شد؛ اشتراک در حال ساخته‌شدن است.\n"
-        "لینک را از «📦 اشتراک‌های من» می‌گیری.",
-        reply_markup=get_main_keyboard(),
-    )
-
-
+@dp.callback_query(F.data.startswith("pay_card:"))
 async def pay_card_callback(
     callback: CallbackQuery,
 ):
