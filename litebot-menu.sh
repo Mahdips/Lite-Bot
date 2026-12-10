@@ -65,7 +65,7 @@ change_settings() {
 
 update_bot() {
     echo 'Updating Bot and Web Panel from GitHub...'
-    curl -fsSL https://raw.githubusercontent.com/Mahdips/AVAL_Bot/main/install.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/Mahdips/Lite-Bot/main/install.sh | bash
 }
 
 backup_database() {

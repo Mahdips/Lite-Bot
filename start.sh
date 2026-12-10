@@ -5,7 +5,16 @@
 set -Eeuo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-if [[ ! -x .venv/bin/python ]]; then
+# Interpreter to run the bot with. Defaults to this folder's venv; point
+# LITE_PYTHON at another venv's python to run a working copy from elsewhere
+# (e.g. a copy in $HOME while the project drive is not writable).
+LITE_PYTHON="${LITE_PYTHON:-.venv/bin/python}"
+
+if [[ ! -x "$LITE_PYTHON" ]]; then
+    if [[ "$LITE_PYTHON" != ".venv/bin/python" ]]; then
+        echo "LITE_PYTHON is not executable: $LITE_PYTHON" >&2
+        exit 1
+    fi
     echo "Creating .venv (first run)..."
     python3 -m venv .venv
     .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt
@@ -29,4 +38,4 @@ fi
 
 # The venv's bin/ scripts have a shebang pointing at this path, which contains
 # a space on this machine, so they are always invoked through 'python -m'.
-exec .venv/bin/python bot.py
+exec "$LITE_PYTHON" bot.py

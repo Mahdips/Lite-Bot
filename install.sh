@@ -13,7 +13,7 @@ if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]]; then
     SOURCE_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 fi
 DRY_RUN=0
-REPO_URL="${LITEBOT_REPO:-https://github.com/Mahdips/AVAL_Bot}"
+REPO_URL="${LITEBOT_REPO:-https://github.com/Mahdips/Lite-Bot}"
 
 installer_error() {
     echo "Installer failed at line ${BASH_LINENO[0]:-unknown}." >&2
@@ -40,7 +40,7 @@ Options:
 
 Environment:
   LITEBOT_INSTALL_DIR=/opt/litebot
-  LITEBOT_REPO=https://github.com/Mahdips/AVAL_Bot
+  LITEBOT_REPO=https://github.com/Mahdips/Lite-Bot
   LITEBOT_REF=main
 EOF
 }
@@ -124,7 +124,7 @@ mkdir -p "$INSTALL_DIR"
 # Copy application files, while never overwriting an existing database or .env.
 echo "[2/7] Copying application files to $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR/tests"
-for item in bot.py admin_control.py litebot-menu.sh requirements.txt .env.example README.md tests/test_admin_control.py tests/test_terminal_menu.py tests/test_product_edit.py tests/test_product_config_layout.py; do
+for item in bot.py admin_control.py litebot-menu.sh requirements.txt .env.example README.md logo.svg tests/test_admin_control.py tests/test_terminal_menu.py tests/test_product_edit.py tests/test_product_config_layout.py; do
     if [[ -f "$SOURCE_DIR/$item" ]]; then
         cp -f "$SOURCE_DIR/$item" "$INSTALL_DIR/$item"
     fi

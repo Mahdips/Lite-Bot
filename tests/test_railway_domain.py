@@ -8,9 +8,9 @@ import bot
 
 
 def test_detect_panel_address_prefers_railway_domain(monkeypatch):
-    monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "aval-bot-railway.up.railway.app")
+    monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "lite-bot.up.railway.app")
     monkeypatch.setenv("WEB_PUBLIC_IP", "1.2.3.4")
-    assert bot.detect_panel_address() == "https://aval-bot-railway.up.railway.app/admin"
+    assert bot.detect_panel_address() == "https://lite-bot.up.railway.app/admin"
 
 
 def test_detect_panel_address_falls_back_to_ip(monkeypatch):

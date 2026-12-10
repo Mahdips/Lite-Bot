@@ -75,6 +75,18 @@ async def _lifespan(_app: FastAPI):
 
 app = FastAPI(title="Lite Admin", lifespan=_lifespan)
 
+
+@app.middleware("http")
+async def no_cache_for_admin_pages(request, call_next):
+    """Admin pages are rendered per request and change with every setting: a
+    browser must never show a stored copy after an update. Only HTML pages are
+    marked; downloads (backups) and redirects keep their normal handling."""
+    response = await call_next(request)
+    if response.headers.get("content-type", "").startswith("text/html"):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
 WEB_SESSION_COOKIE = "lite_web_session"
 WEB_SESSIONS = {}
 
@@ -114,7 +126,7 @@ WEB_ADMIN_CSS = r""":root{--bg:#f6f7f9;--surface:#fff;--line:#e6e8ec;--line-2:#d
 .shell{display:flex;min-height:100vh}
 .side{width:232px;flex-shrink:0;padding:20px 12px;position:sticky;top:0;height:100vh;border-left:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;z-index:20}
 .brand{display:flex;align-items:center;gap:10px;padding:6px 10px 20px;font-size:17px;font-weight:700}
-.brand .mark{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:var(--text);color:#fff;font-size:14px;font-weight:700}
+.brand .mark{width:30px;height:30px;border-radius:8px;display:block}
 .brand span{color:var(--muted);font-weight:400;font-size:12px;display:block}
 .nav-label{color:var(--muted-2);font-size:11px;font-weight:600;margin:10px 12px 6px}
 nav.main-nav{display:flex;flex-direction:column;gap:2px}
@@ -235,16 +247,19 @@ document.addEventListener("DOMContentLoaded",function(){initDrawer();initFlashAs
 })();
 """
 
+BRAND_LOGO_URI = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJMaXRlIEJvdCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjN2M5ZWZmIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzNkZGJjMCIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxjbGlwUGF0aCBpZD0iYyI+PGNpcmNsZSBjeD0iMzIiIGN5PSIzMiIgcj0iMjMiLz48L2NsaXBQYXRoPgogIDwvZGVmcz4KICA8cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHJ4PSIxNiIgZmlsbD0idXJsKCNnKSIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjIzIiBmaWxsPSJub25lIiBzdHJva2U9IiMwYjEwMjAiIHN0cm9rZS13aWR0aD0iNC41IiBvcGFjaXR5PSIuOTIiLz4KICA8ZyBjbGlwLXBhdGg9InVybCgjYykiIHN0cm9rZT0iIzBiMTAyMCIgc3Ryb2tlLXdpZHRoPSI0LjUiIG9wYWNpdHk9Ii45MiIgZmlsbD0ibm9uZSI+CiAgICA8cGF0aCBkPSJNOSAzMmg0Nk0zMiA5djQ2TTE0LjUgMTguNWM5LjUgOCAyNS41IDggMzUgME0xNC41IDQ1LjVjOS41LTggMjUuNS04IDM1IDAiLz4KICA8L2c+CiAgPGVsbGlwc2UgY3g9IjMyIiBjeT0iMzIiIHJ4PSIxMCIgcnk9IjIzIiBmaWxsPSJub25lIiBzdHJva2U9IiMwYjEwMjAiIHN0cm9rZS13aWR0aD0iNC41IiBvcGFjaXR5PSIuOTIiLz4KICA8cGF0aCBkPSJNMjIuNSAzMmw2LjUgNi41TDQyIDI1LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KPC9zdmc+"
+
+
 WEB_ADMIN_HTML = ("""
 <!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ title }} · Lite</title><style>__CSS__</style></head><body class="{{ body_class }}">
-<div class="mobile-bar"><div class="brand"><span class="mark">L</span> Lite</div><button class="burger" data-burger aria-label="منو">☰</button></div>
+<link rel="icon" type="image/svg+xml" href="{{ logo }}"><title>{{ title }} · {{ brand }}</title><style>__CSS__</style></head><body class="{{ body_class }}">
+<div class="mobile-bar"><div class="brand"><img class="mark" src="{{ logo }}" alt="" width="30" height="30"> {{ brand }}</div><button class="burger" data-burger aria-label="منو">☰</button></div>
 <div class="side-scrim"></div>
 <div class="shell">
-<aside class="side"><div class="brand"><span class="mark">L</span><div>Lite <span>پنل مدیریت</span></div></div>
+<aside class="side"><div class="brand"><img class="mark" src="{{ logo }}" alt="" width="30" height="30"><div>{{ brand }} <span>پنل مدیریت</span></div></div>
 <div class="nav-label">مدیریت سامانه</div>
 <nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
-<div class="side-foot">Lite</div>
+<div class="side-foot">{{ brand }}</div>
 </aside>
 <main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><a class="theme-switch" href="/admin/toggle-theme?section=/admin?section={{ section }}"><span class="theme-option" data-theme-option="light">☀️ روشن</span><span class="theme-option" data-theme-option="dark">🌙 تیره</span></a><div class="avatar">A</div><span class="dot"></span> پنل مدیریت</div></div>
 {% if flash %}<div class="flash">{{flash}}</div>{% endif %}
@@ -311,7 +326,7 @@ def panel_server_status(timeout: float = 2.5) -> list[dict]:
 def web_render(section, title, body, request, flash=None):
     theme = request.cookies.get("lite_theme", "light")
     body_class = "dark" if theme == "dark" else ""
-    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, body_class=body_class, flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash")))
+    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, body_class=body_class, flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash"), brand=brand_name(), logo=BRAND_LOGO_URI))
 
 def web_guard(request):
     token=request.cookies.get(WEB_SESSION_COOKIE)
@@ -323,13 +338,13 @@ def web_guard(request):
 
 
 def web_login_page(error=""):
-    return HTMLResponse("""<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ورود | Lite</title>
+    return HTMLResponse(("""<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><link rel='icon' type='image/svg+xml' href='__LOGO__'><title>ورود | __BRAND__</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
 :root{--bg:#0a0d14;--glass:rgba(255,255,255,.045);--glass-border-2:rgba(255,255,255,.14);--text:#eef1fb;--muted:#8992ad;--accent:#7c9eff;--accent-2:#3ddbc0;--accent-ink:#071022;--danger:#ff6b7b;--radius-lg:20px;--radius-sm:10px}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:'Vazirmatn',Tahoma,sans-serif;color:var(--text);background:radial-gradient(1100px 620px at 8% -8%,#2947ff33,transparent 55%),radial-gradient(900px 520px at 108% 12%,#17d9c433,transparent 50%),var(--bg)}
 .login-box{width:min(380px,92vw);background:var(--glass);border:1px solid var(--glass-border-2);border-radius:var(--radius-lg);padding:32px 28px;backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);box-shadow:0 20px 60px -20px rgba(0,0,0,.65)}
-.mark{width:46px;height:46px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(145deg,var(--accent),var(--accent-2));color:var(--accent-ink);font-weight:800;font-size:19px;margin-bottom:18px}
+.mark{width:46px;height:46px;border-radius:13px;display:block;margin-bottom:18px}
 .login-box h2{margin:0 0 6px;font-size:19px}.login-box p{margin:0 0 22px;color:var(--muted);font-size:13px}
 label{display:block;font-size:12.5px;color:var(--muted);font-weight:600;margin-bottom:7px}
 input{width:100%;background:rgba(255,255,255,.035);color:var(--text);border:1px solid var(--glass-border-2);padding:12px 13px;border-radius:var(--radius-sm);font-size:13.5px;font-family:inherit;outline:none}
@@ -339,8 +354,8 @@ button:hover{filter:brightness(1.07)}
 .err-box{margin-top:14px;background:rgba(255,107,123,.1);border:1px solid rgba(255,107,123,.3);color:#ffd6db;padding:11px 14px;border-radius:var(--radius-sm);font-size:12.5px}
 </style></head><body>
 <form class='login-box' method='post' action='/admin/login'>
-<div class='mark'>A</div>
-<h2>ورود به Lite</h2>
+<img class='mark' src='__LOGO__' alt='' width='46' height='46'>
+<h2>ورود به __BRAND__</h2>
 <p>رمز پنل را وارد کنید.</p>
 <label>رمز عبور</label>
 <input name='password' type='password' required autofocus placeholder='••••••••'>
@@ -348,7 +363,7 @@ button:hover{filter:brightness(1.07)}
 <button>ورود</button>
 <script>document.getElementById('toggle-login-password').addEventListener('click',function(){var input=document.querySelector("input[name=password]");var visible=input.type==='text';input.type=visible?'password':'text';this.textContent=visible?'نمایش رمز':'مخفی‌کردن رمز'})</script>
 """ + (f"<div class='err-box'>{error}</div>" if error else "") + """
-</form></body></html>""")
+</form></body></html>""").replace("__BRAND__", html.escape(brand_name())).replace("__LOGO__", BRAND_LOGO_URI))
 
 @app.get("/", response_class=HTMLResponse)
 async def web_root():
@@ -383,6 +398,7 @@ async def web_runtime_config(request: Request):
     support_id = str(form.get("support_id") or "").strip()
     support_username = str(form.get("support_username") or "").strip().lstrip("@")
     reseller_panel_text_input = str(form.get("reseller_panel_text") or "").strip()
+    brand_name_input = re.sub(r"\s+", " ", str(form.get("brand_name") or "")).strip()
     if bot_token and len(bot_token) < 10:
         return RedirectResponse("/admin?section=runtime&flash=" + quote("Bot Token واردشده معتبر نیست."), status_code=303)
     if password or password_again:
@@ -401,6 +417,8 @@ async def web_runtime_config(request: Request):
         updates["SUPPORT_USERNAME"] = support_username
     if reseller_panel_text_input:
         set_bot_setting("reseller_panel_text", reseller_panel_text_input)
+    if brand_name_input:
+        set_bot_setting(BRAND_SETTING, brand_name_input[:BRAND_MAX_LENGTH].strip())
     if password:
         updates["WEB_ADMIN_PASSWORD"] = password
         # Every existing session knew the old password; all of them must die.
@@ -549,7 +567,7 @@ async def web_backups_list(request: Request):
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
-<title>بک‌آپ‌ها — Lite</title>
+<title>بک‌آپ‌ها — {html.escape(brand_name())}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body {{ font-family: system-ui, sans-serif; background:#0f1115; color:#e5e7eb; padding:20px; }}
@@ -735,8 +753,10 @@ async def web_admin(request: Request):
         masked_password = "تنظیم شده (مخفی)" if env_values.get("WEB_ADMIN_PASSWORD") else "تنظیم نشده"
         masked_ids = "تنظیم شده (مخفی)" if env_values.get("ADMIN_IDS") else "تنظیم نشده"
         body = _JINJA.from_string("""<div class='card'><h2>کنترل سرویس‌ها</h2><p class='muted'>از این بخش می‌توانی Bot و Web Panel را مستقل کنترل کنی.</p><div class='table-wrap'><table><tr><th>سرویس</th><th>وضعیت</th><th>عملیات</th></tr>{% for s in services %}<tr><td>{{s['label']}}</td><td>{% if s['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>متوقف</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/runtime/{{s['key']}}/start'><button class='btn secondary'>Start</button></form><form method='post' action='/admin/runtime/{{s['key']}}/stop'><button class='btn danger'>Stop</button></form><form method='post' action='/admin/runtime/{{s['key']}}/restart'><button class='btn'>Restart</button></form>{% if s['key']=='bot' %}<form method='post' action='/admin/runtime/delete-bot' onsubmit="return confirm('سرویس Bot حذف شود؟ Web Panel و دیتابیس حفظ می‌شوند.')"><button class='btn danger'>حذف Bot</button></form>{% endif %}</div></td></tr>{% endfor %}</table></div></div><div class='card'><h2>تنظیمات نصب</h2><p class='muted'>مقدارهای حساس نمایش داده نمی‌شوند. رمزها قابل مشاهده نیستند؛ فقط می‌توانی آن‌ها را تغییر بدهی.</p><div class='table-wrap'><table><tr><th>تنظیم</th><th>مقدار امن</th></tr><tr><td>BOT_TOKEN</td><td><code>{{token}}</code></td></tr><tr><td>ADMIN_IDS</td><td><code>{{ids}}</code></td></tr><tr><td>WEB_ADMIN_PASSWORD</td><td>{{password}}</td></tr></table></div><h3>تغییر تنظیمات</h3><form method='post' action='/admin/runtime/config' class='form-grid'><div class='field'><label>Bot Token جدید (خالی = بدون تغییر)</label><input name='bot_token' type='password' data-reveal autocomplete='new-password'></div><div class='field'><label>Admin IDs جدید (مثلاً 123,456؛ خالی = بدون تغییر)</label><input name='admin_ids' inputmode='numeric'></div><div class='field'><label>رمز Web Panel جدید (خالی = بدون تغییر)</label><input name='web_password' type='password' data-reveal autocomplete='new-password' minlength='8'></div><div class='field'><label>تکرار رمز جدید</label><input name='web_password_again' type='password' data-reveal autocomplete='new-password' minlength='8'></div><h2 style='margin-top:18px'>پشتیبانی</h2><p class='muted'>شناسه‌ای که با دکمه‌ی «🆘 پشتیبانی» به کاربران نمایش داده می‌شود. یکی از دو مقدار کافی است؛ username اولویت دارد.</p><div class='field'><label>آیدی عددی تلگرام پشتیبان (SUPPORT_ID)</label><input name='support_id' inputmode='numeric' placeholder='مثلاً 6680008324' value='{{ support_id }}'></div><div class='field'><label>یوزرنیم پشتیبان (SUPPORT_USERNAME، بدون @)</label><input name='support_username' placeholder='مثلاً mahdi_support' value='{{ support_username }}'></div>
+<h2 style='margin-top:18px'>🏷 نام برند</h2><p class='muted'>نامی که مشتری در پیام خوش‌آمد، راهنما و عنوان وب‌پنل می‌بیند. نام خودِ ربات به مشتری نشان داده نمی‌شود؛ هر برندی که می‌خواهی اینجا بنویس.</p>
+<div class='field'><label>نام برند (خالی = «ربات»)</label><input name='brand_name' maxlength='40' value='{{ brand_value }}' placeholder='مثلاً Hyper VPN'></div>
 <h2 style='margin-top:18px'>🏷 پنل نمایندگی</h2><p class='muted'>متن دکمه‌ی «پنل نمایندگی» در ربات؛ لینک پشتیبانی خودکار ته همین متن اضافه می‌شود.</p>
-<div class='field'><label>متن پنل نمایندگی (HTML ساده مجاز است)</label><textarea name='reseller_panel_text' rows='5'>{{ reseller_panel_text }}</textarea></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"), reseller_panel_text=reseller_panel_text())
+<div class='field'><label>متن پنل نمایندگی (HTML ساده مجاز است)</label><textarea name='reseller_panel_text' rows='5'>{{ reseller_panel_text }}</textarea></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"), reseller_panel_text=reseller_panel_text(), brand_value=get_bot_setting(BRAND_SETTING, ""))
         title="کنترل Bot و تنظیمات"
     elif section=="gateways":
         card_number, card_owner = card_details()
@@ -777,7 +797,16 @@ async def web_admin(request: Request):
         body=_JINJA.from_string("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table|safe }}" + "</div>").render(table=_JINJA.from_string("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td><span class='badge info'>{{{'xui':'3x-ui','pasarguard':'PasarGuard'}.get(r['panel_type'],'3x-ui')}}</span></td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
     elif section=="products":
         rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
-        body=_JINJA.from_string("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.<br>«کانفیگ دلخواه» یک قلم جدا است: قیمت پایه‌ای دارد که حداقل حجم و مدت را پوشش می‌دهد و مشتری می‌تواند بیشتر از آن را با نرخ تو انتخاب کند. ته لیست خرید ربات نمایش داده می‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn' href='/admin/custom-plan/new'>＋ افزودن کانفیگ دلخواه</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}{% if r['kind']=='custom' %} <span class='badge'>کانفیگ دلخواه</span>{% endif %}</td><td>{% if r['kind']=='custom' %}حداقل {% endif %}{{r['duration_days']}} روز</td><td>{% if r['kind']=='custom' %}حداقل {% endif %}{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
+        rows = [dict(r) for r in rows]  # sqlite3.Row is read-only; the plan cells are added below
+        for r in rows:
+            if r["kind"] == "custom":
+                r["plan_incomplete"] = r["max_volume_gb"] is None or r["max_days"] is None or r["price_per_gb"] is None
+                r["plan_days"] = f"۱ تا {fa_number(r['max_days'])} روز" if r["max_days"] is not None else "—"
+                r["plan_volume"] = (
+                    f"{fa_number(r['volume_gb'])} تا {fa_number(r['max_volume_gb'])} گیگ" if r["max_volume_gb"] is not None else "—"
+                )
+                r["plan_rate"] = f"هر گیگ {fa_number(r['price_per_gb'])} تومان" if r["price_per_gb"] is not None else "—"
+        body=_JINJA.from_string("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.<br>«کانفیگ دلخواه» یک قلم جدا است: مشتری حجم را بین حداقل و حداکثر و مدت را تا حداکثر روز انتخاب می‌کند. قیمت = حجم × قیمت هر گیگ؛ بیش از ۳۰ روز، به ازای هر ۳۰ روزِ اضافه درصدِ تخفیف از کل مبلغ کم می‌شود. ته لیست خرید ربات نمایش داده می‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn' href='/admin/custom-plan/new'>＋ افزودن کانفیگ دلخواه</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}{% if r['kind']=='custom' %} <span class='badge'>کانفیگ دلخواه</span>{% if r['plan_incomplete'] %} <span class='badge off'>نیاز به تکمیل</span>{% endif %}{% endif %}</td>{% if r['kind']=='custom' %}<td>{{r['plan_days']}}</td><td>{{r['plan_volume']}}</td><td>{{r['plan_rate']}}</td>{% else %}<td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td>{% endif %}<td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
     elif section=="public-products":
         rows=connection.execute("select products.*, categories.name as category_name from products join categories on categories.id=products.category_id join xui_panels on xui_panels.id=categories.panel_id where products.active=1 and categories.active=1 and xui_panels.active=1 order by products.id desc").fetchall()
         body=_JINJA.from_string("""<div class='card'><h2>محصولات قابل نمایش برای کاربر</h2><p class='muted'>فقط محصولاتی که کاربر می‌تواند ببیند و بخرد؛ همه از پنل‌های متصل ساخته می‌شوند.</p><div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>مدل پنل</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name']}}</td></tr>{% else %}<tr><td colspan='5'>محصول فعالی برای فروش وجود ندارد.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows); title="محصولات قابل نمایش برای کاربر"
@@ -1024,7 +1053,7 @@ async def web_custom_plan_new(request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con=get_db(); categories=con.execute("select id,name,panel_id from categories where active=1 order by name").fetchall(); con.close()
     options="".join(f"<option value='{c['id']}'>{html.escape(c['name'])} (پنل {c['panel_id']})</option>" for c in categories)
-    body=f"""<div class='card'><h2>افزودن کانفیگ دلخواه</h2><p class='muted'>مشتری حجم و مدت را خودش انتخاب می‌کند. قیمت پایه حداقل حجم و مدت را پوشش می‌دهد؛ بیش از آن با نرخ‌های زیر حساب می‌شود.</p><form method='post' class='form-grid'><div class='field'><label>نام (همین در لیست خرید ربات دیده می‌شود)</label><input name='name' value='کانفیگ دلخواه' required></div><div class='field'><label>دسته / پنل</label><select name='category_id' required><option value=''>انتخاب کن</option>{options}</select></div><div class='field'><label>حداقل حجم (گیگ)</label><input name='min_volume_gb' type='number' min='0.01' step='0.01' required></div><div class='field'><label>حداقل مدت (روز)</label><input name='min_duration_days' type='number' min='1' required></div><div class='field'><label>قیمت پایه (تومان)</label><input name='base_price' type='number' min='0' step='1' required></div><div class='field'><label>قیمت هر گیگ اضافه (تومان؛ خالی = حجم ثابت)</label><input name='price_per_gb' type='number' min='0' step='1'></div><div class='field'><label>قیمت هر روز اضافه (تومان؛ خالی = مدت ثابت)</label><input name='price_per_day' type='number' min='0' step='1'></div><div class='form-actions'><button class='btn'>ذخیره کانفیگ دلخواه</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
+    body=f"""<div class='card'><h2>افزودن کانفیگ دلخواه</h2><p class='muted'>مشتری حجم را بین حداقل و حداکثر و مدت را از ۱ روز تا حداکثر روز انتخاب می‌کند. قیمت = حجم × قیمت هر گیگ؛ تعداد روز روی قیمت اثر ندارد، فقط بیش از ۳۰ روز به ازای هر ۳۰ روزِ اضافه درصدِ تخفیف از مبلغ نهایی کم می‌شود.</p><form method='post' class='form-grid'><div class='field'><label>نام (همین در لیست خرید ربات دیده می‌شود)</label><input name='name' value='کانفیگ دلخواه' required></div><div class='field'><label>دسته / پنل</label><select name='category_id' required><option value=''>انتخاب کن</option>{options}</select></div><div class='field'><label>حداقل حجم (گیگ)</label><input name='min_volume_gb' type='number' min='0.01' step='0.01' required></div><div class='field'><label>حداکثر حجم (گیگ)</label><input name='max_volume_gb' type='number' min='0.01' step='0.01' required></div><div class='field'><label>حداکثر روز</label><input name='max_days' type='number' min='1' step='1' required><div class='hint'>حداقل مدت همیشه ۱ روز است.</div></div><div class='field'><label>قیمت هر گیگ (تومان)</label><input name='price_per_gb' type='number' min='1' step='1' required></div><div class='field'><label>درصد تخفیف به ازای هر ۳۰ روزِ اضافه (خالی = بدون تخفیف)</label><input name='discount_percent' type='number' min='0' max='100' step='0.5'></div><div class='form-actions'><button class='btn'>ذخیره کانفیگ دلخواه</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
     return web_render("products", "افزودن کانفیگ دلخواه", body, request)
 
 
@@ -1071,9 +1100,9 @@ async def web_product_edit(product_id: int, request: Request):
     )
     inbound_field = f"<div class='field'><label>مدل inbound</label><select name='category_id' required>{options}</select></div>"
     if product["kind"] == "custom":
-        def rate(column):  # an unset rate shows as an empty box
+        def box(column):  # a limit the old model did not have shows as an empty box
             return product[column] if product[column] is not None else ""
-        body = f"""<div class='card'><h2>ویرایش کانفیگ دلخواه</h2><form method='post' action='/admin/custom-plan/{product_id}/edit' class='form-grid'>{name_field}<div class='field'><label>دسته / پنل</label><select name='category_id' required>{options}</select></div><div class='field'><label>حداقل حجم (گیگ)</label><input name='min_volume_gb' type='number' min='0.01' step='0.01' value='{product['volume_gb']}' required></div><div class='field'><label>حداقل مدت (روز)</label><input name='min_duration_days' type='number' min='1' value='{product['duration_days']}' required></div><div class='field'><label>قیمت پایه (تومان؛ حداقل‌ها را پوشش می‌دهد)</label><input name='base_price' type='number' min='0' step='1' value='{product['price']}' required></div><div class='field'><label>قیمت هر گیگ اضافه (تومان؛ خالی = حجم بیشتر از حداقل قابل انتخاب نیست)</label><input name='price_per_gb' type='number' min='0' step='1' value='{rate('price_per_gb')}'></div><div class='field'><label>قیمت هر روز اضافه (تومان؛ خالی = مدت بیشتر از حداقل قابل انتخاب نیست)</label><input name='price_per_day' type='number' min='0' step='1' value='{rate('price_per_day')}'></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
+        body = f"""<div class='card'><h2>ویرایش کانفیگ دلخواه</h2><form method='post' action='/admin/custom-plan/{product_id}/edit' class='form-grid'>{name_field}<div class='field'><label>دسته / پنل</label><select name='category_id' required>{options}</select></div><div class='field'><label>حداقل حجم (گیگ)</label><input name='min_volume_gb' type='number' min='0.01' step='0.01' value='{product['volume_gb']}' required></div><div class='field'><label>حداکثر حجم (گیگ)</label><input name='max_volume_gb' type='number' min='0.01' step='0.01' value='{box('max_volume_gb')}' required></div><div class='field'><label>حداکثر روز</label><input name='max_days' type='number' min='1' step='1' value='{box('max_days')}' required><div class='hint'>حداقل مدت همیشه ۱ روز است.</div></div><div class='field'><label>قیمت هر گیگ (تومان)</label><input name='price_per_gb' type='number' min='1' step='1' value='{box('price_per_gb')}' required></div><div class='field'><label>درصد تخفیف به ازای هر ۳۰ روزِ اضافه (خالی = بدون تخفیف)</label><input name='discount_percent' type='number' min='0' max='100' step='0.5' value='{product['extra_30d_discount_percent'] or ''}'></div><div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
         return web_render("products", "ویرایش کانفیگ دلخواه", body, request)
     body = f"""<div class='card'><h2>ویرایش Config</h2><form method='post' class='form-grid'>{name_field}{base_fields}{inbound_field}<div class='form-actions'><button class='btn'>ذخیره تغییرات</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
     return web_render("products", "ویرایش Config", body, request)
@@ -1083,11 +1112,11 @@ def _parse_custom_plan_form(form) -> dict:
     return dict(
         name=str(form.get("name") or ""),
         category_id=form.get("category_id") or 0,
-        min_volume_gb=form.get("min_volume_gb") or form.get("volume_gb") or 0,
-        min_duration_days=form.get("min_duration_days") or form.get("duration_days") or 0,
-        base_price=form.get("base_price") if form.get("base_price") is not None else (form.get("price") or 0),
-        price_per_gb=form.get("price_per_gb"),
-        price_per_day=form.get("price_per_day"),
+        min_volume_gb=form.get("min_volume_gb") or 0,
+        max_volume_gb=form.get("max_volume_gb") or 0,
+        max_days=form.get("max_days") or 0,
+        price_per_gb=form.get("price_per_gb") or 0,
+        discount_percent=form.get("discount_percent") or "",
     )
 
 
@@ -1345,6 +1374,109 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 # the web panel degrade gracefully instead of crashing.
 IS_CONTAINER_PLATFORM = not os.path.exists("/etc/systemd/system")
 
+STARTUP_NOTICE_SETTING = "startup_notice_sent"
+
+
+def startup_message_text(bot_username: str, panel_address: str, container: bool) -> str:
+    """The 'installation succeeded' message the admins get when the bot comes up.
+
+    On a container platform there is no terminal and no `litebot-menu`, so
+    that line would only confuse; the panel is managed by the platform.
+    """
+    terminal_line = (
+        ""
+        if container
+        else "🛠 پنل مدیریت ترمینال:\n<code>sudo litebot-menu</code>\n\n"
+    )
+    return (
+        "✅ <b>نصب و راه‌اندازی با موفقیت انجام شد</b>\n\n"
+        f"🤖 ربات: @{html.escape(bot_username or '')}\n"
+        "📡 وضعیت ربات: <b>فعال</b>\n"
+        f"🌐 آدرس وب‌پنل: <code>{html.escape(panel_address)}</code>\n\n"
+        f"{terminal_line}"
+        "⚙️ تنظیمات از داخل وب‌پنل قابل تغییر است."
+    )
+
+
+def startup_notice_already_sent() -> bool:
+    return get_bot_setting(STARTUP_NOTICE_SETTING) == "1"
+
+
+def mark_startup_notice_sent() -> None:
+    set_bot_setting(STARTUP_NOTICE_SETTING, "1")
+
+
+async def notify_admins_startup(bot_instance) -> bool:
+    """Tell the admins the bot is up, with the panel address.
+
+    A server boots rarely and each boot is worth a message (its address can
+    change). A container platform restarts and redeploys on every variable
+    change, so there the notice goes out only the first time; the flag lives
+    in the database on the volume. Returns True when a message was sent.
+    """
+    if IS_CONTAINER_PLATFORM and startup_notice_already_sent():
+        return False
+    try:
+        me = await bot_instance.get_me()
+    except Exception as error:
+        print("خطا در دریافت اطلاعات ربات:", error, flush=True)
+        return False
+    message = startup_message_text(me.username or "", detect_panel_address(), IS_CONTAINER_PLATFORM)
+    sent = False
+    for admin_id in admin_ids_for_notifications():
+        try:
+            await bot_instance.send_message(admin_id, message, parse_mode="HTML")
+            sent = True
+        except Exception as error:
+            print("خطا در ارسال پیام نصب به ادمین:", error, flush=True)
+    if sent and IS_CONTAINER_PLATFORM:
+        mark_startup_notice_sent()
+    return sent
+
+
+BRAND_SETTING = "brand_name"
+BRAND_MAX_LENGTH = 40
+BRAND_DEFAULT = "ربات"
+
+
+def brand_name() -> str:
+    """The brand the customers read: set in the web panel, read live.
+
+    Empty means nobody configured it, and the neutral word is used — never
+    the product's own name, because this bot runs under other people's brands.
+    """
+    name = re.sub(r"\s+", " ", get_bot_setting(BRAND_SETTING, "")).strip()
+    return name[:BRAND_MAX_LENGTH].strip() or BRAND_DEFAULT
+
+
+def brand_html() -> str:
+    return html.escape(brand_name())
+
+
+def welcome_text(first_name: str) -> str:
+    return (
+        f"👋 به <b>{brand_html()}</b> خوش آمدی.\n\n"
+        "اشتراک VPN رو در چند ثانیه بگیر:\n"
+        "۱. روی «🛒 خرید اشتراک» بزن\n"
+        "۲. روش پرداخت رو انتخاب کن\n"
+        "۳. لینک اتصال همون‌جا برات ارسال می‌شه"
+    )
+
+
+def help_text() -> str:
+    text = (
+        f"ℹ️ <b>راهنمای {brand_html()}</b>\n\n"
+        "🛒 <b>خرید اشتراک</b> — انتخاب محصول و پرداخت کارت‌به‌کارت یا با کیف پول\n"
+        "📦 <b>اشتراک‌های من</b> — لینک اتصال و مصرف باقی‌مانده\n"
+        "🎁 <b>تست رایگان</b> — یک‌بار برای هر کاربر\n"
+        "👤 <b>حساب کاربری</b> — موجودی و شارژ کیف پول\n"
+        "📚 <b>آموزش اتصال</b> — نصب برنامه و وصل‌شدن"
+    )
+    if SUPPORT_USERNAME:
+        text += f"\n🆘 <b>پشتیبانی</b> — {html.escape(SUPPORT_USERNAME)}"
+    return text
+
+
 def detect_panel_address() -> str:
     """آدرس وب‌پنل را می‌سازد. روی Railway دامنهٔ عمومی استفاده می‌شود،
     در غیر این صورت WEB_PUBLIC_IP/SERVER_IP از تنظیمات سرور."""
@@ -1428,13 +1560,13 @@ if REQUIRED_CHANNEL and not REQUIRED_CHANNEL.startswith("@"):
 
 try:
     BACKUP_INTERVAL_HOURS = int(
-        os.getenv("BACKUP_INTERVAL_HOURS", "6")
+        os.getenv("BACKUP_INTERVAL_HOURS", "24")
     )
 except ValueError:
-    BACKUP_INTERVAL_HOURS = 6
+    BACKUP_INTERVAL_HOURS = 24
 
 if BACKUP_INTERVAL_HOURS < 1:
-    BACKUP_INTERVAL_HOURS = 6
+    BACKUP_INTERVAL_HOURS = 24
 
 
 # ساختار سیستم‌عامل‌ها و کلاینت‌های آموزش اتصال.
@@ -2713,10 +2845,17 @@ def init_database():
         """
     )
 
-    # کانفیگ دلخواه یک قلمِ جدا در همین جدول است (kind='custom'): نام، دسته،
-    # قیمت پایه، حداقل حجم/مدت در ستون‌های معمول محصول و نرخ حجم/روزِ اضافه جدا.
-    # price_per_30_days از نسخه‌ی قبلی (قیمت‌گذاری روی هر محصول) باقی مانده و خوانده نمی‌شود.
-    for column in ("kind TEXT NOT NULL DEFAULT 'product'", "price_per_gb REAL", "price_per_30_days REAL", "price_per_day REAL"):
+    # کانفیگ دلخواه یک قلمِ جدا در همین جدول است (kind='custom'):
+    #   volume_gb / duration_days = حداقل حجم / حداقل مدت (مدت همیشه ۱)
+    #   price                     = کوچک‌ترین بسته (حداقل حجم × قیمت هر گیگ)؛ فقط برای نمایش
+    #   price_per_gb              = قیمت هر گیگ
+    #   max_volume_gb / max_days  = حداکثر حجم / حداکثر مدت
+    #   extra_30d_discount_percent = درصد تخفیف به ازای هر ۳۰ روزِ بیش از ۳۰ روزِ اول
+    # price_per_30_days و price_per_day از مدل‌های قبلی مانده‌اند و خوانده نمی‌شوند.
+    for column in (
+        "kind TEXT NOT NULL DEFAULT 'product'", "price_per_gb REAL", "price_per_30_days REAL",
+        "price_per_day REAL", "max_volume_gb REAL", "max_days INTEGER", "extra_30d_discount_percent REAL",
+    ):
         try:
             connection.execute(f"ALTER TABLE products ADD COLUMN {column}")
             connection.commit()
@@ -3229,9 +3368,14 @@ def reseller_price_note(telegram_id: int, base_price: float) -> str | None:
     return f"🏷 تخفیف نمایندگی {fa_price(discount)}٪ اعمال شد."
 
 
-def custom_plan_button_label(plan, price: float) -> str:
-    """'🧩 <name> | <base price> تومان به بالا' — sealed for RTL like every button."""
-    return f"🧩 {product_button_label(plan['name'], price)}"
+def custom_plan_button_label(plan) -> str:
+    """'🧩 <name> | هر گیگ <price> تومان' — sealed for RTL like every button."""
+    return f"🧩 {product_button_label(plan['name'], plan['price_per_gb']).replace(' | ', ' | هر گیگ ', 1)}"
+
+
+def sellable_custom_plans(items) -> list:
+    """Plans a customer can actually buy: complete, and not half-configured."""
+    return [item for item in items if is_custom_plan(item) and custom_plan_is_complete(item)]
 
 
 def products_keyboard(user_id: int | None = None):
@@ -3239,7 +3383,7 @@ def products_keyboard(user_id: int | None = None):
 
     all_items = get_products()
     products = [item for item in all_items if not is_custom_plan(item)]
-    plans = [item for item in all_items if is_custom_plan(item)]
+    plans = sellable_custom_plans(all_items)
     grouped = {}
     for product in products:
         grouped.setdefault(product['category_name'] or 'محصولات دستی', []).append(product)
@@ -3259,12 +3403,11 @@ def products_keyboard(user_id: int | None = None):
                 )
             ])
 
-    # کانفیگ‌های دلخواه همیشه ته لیست می‌آیند؛ قیمت روی دکمه، قیمت پایه است.
+    # کانفیگ‌های دلخواه همیشه ته لیست می‌آیند؛ روی دکمه قیمت هر گیگ می‌آید.
     for plan in plans:
-        base = price_for_user(user_id, plan["price"]) if user_id else float(plan["price"])
         buttons.append([
             InlineKeyboardButton(
-                text=custom_plan_button_label(plan, base),
+                text=custom_plan_button_label(plan),
                 callback_data=f"custom_config:{plan['id']}",
             )
         ])
@@ -4325,33 +4468,57 @@ def is_custom_plan(product) -> bool:
         return False
 
 
+def _plan_number(value, label: str, *, integer: bool = False, allow_empty: bool = False):
+    """One number from the plan form: Persian digits, '/٫' decimals; None when empty."""
+    if isinstance(value, str):
+        value = value.translate(NUMBER_DIGITS).replace("٫", ".").replace("٬", "").strip()
+    if value is None or value == "":
+        if allow_empty:
+            return None
+        raise ValueError(f"{label} را وارد کن.")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} باید عدد باشد.") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{label} باید عدد باشد.")
+    if integer and number != int(number):
+        raise ValueError(f"{label} باید عدد صحیح باشد.")
+    return int(number) if integer else number
+
+
 def _plan_values(
-    name, category_id, min_volume_gb, min_duration_days, base_price, price_per_gb, price_per_day,
+    name, category_id, min_volume_gb, max_volume_gb, max_days, price_per_gb, discount_percent,
 ) -> tuple:
     """Validated custom-plan fields, or ValueError with a message the admin can act on."""
     name = (name or "").strip()
     if not name:
         raise ValueError("نام کانفیگ دلخواه را بنویس.")
     try:
-        min_volume = float(str(min_volume_gb).strip())
-        min_days = int(str(min_duration_days).strip())
-        base = float(str(base_price).strip())
-        per_gb_text = str(price_per_gb or "").strip()
-        per_day_text = str(price_per_day or "").strip()
-        per_gb = float(per_gb_text) if per_gb_text else None
-        per_day = float(per_day_text) if per_day_text else None
+        category_id = int(str(category_id).strip())
     except (TypeError, ValueError):
-        raise ValueError("همه‌ی مقدارها باید عدد باشند.") from None
-    numbers = (min_volume, float(min_days), base, per_gb or 0, per_day or 0)
-    if not all(math.isfinite(number) for number in numbers):
-        raise ValueError("همه‌ی مقدارها باید عدد باشند.")
-    if min_volume <= 0 or min_days <= 0:
-        raise ValueError("حداقل حجم و حداقل مدت باید بزرگ‌تر از صفر باشند.")
-    if base < 0 or (per_gb is not None and per_gb < 0) or (per_day is not None and per_day < 0):
-        raise ValueError("قیمت‌ها نمی‌توانند منفی باشند.")
-    if per_gb is None and per_day is None:
-        raise ValueError("حداقل یکی از دو نرخ (هر گیگ اضافه یا هر روز اضافه) را وارد کن.")
-    return name, int(category_id), round(min_volume, 2), min_days, round(base), per_gb, per_day
+        raise ValueError("دسته‌بندی را انتخاب کن.") from None
+    min_volume = _plan_number(min_volume_gb, "حداقل حجم")
+    max_volume = _plan_number(max_volume_gb, "حداکثر حجم")
+    days = _plan_number(max_days, "حداکثر روز", integer=True)
+    per_gb = _plan_number(price_per_gb, "قیمت هر گیگ")
+    discount = _plan_number(discount_percent, "درصد تخفیف", allow_empty=True) or 0
+    if min_volume <= 0:
+        raise ValueError("حداقل حجم باید بزرگ‌تر از صفر باشد.")
+    if max_volume < min_volume:
+        raise ValueError("حداکثر حجم نمی‌تواند کمتر از حداقل حجم باشد.")
+    if days < 1:
+        raise ValueError("حداکثر روز باید دست‌کم ۱ باشد.")
+    if per_gb <= 0:
+        raise ValueError("قیمت هر گیگ باید بزرگ‌تر از صفر باشد.")
+    if not 0 <= discount <= 100:
+        raise ValueError("درصد تخفیف باید بین ۰ تا ۱۰۰ باشد.")
+    # The discount repeats for every extra 30 days; over a long enough maximum
+    # it would reach or pass 100% and the plan would be sold for nothing.
+    steps = _plan_discount_steps(days)
+    if steps and steps * discount >= 100:
+        raise ValueError("با این حداکثر روز، تخفیف جمع می‌شود و قیمت را صفر می‌کند؛ درصد را کم کن یا حداکثر روز را پایین بیاور.")
+    return name, category_id, round(min_volume, 2), round(max_volume, 2), days, round(per_gb), round(discount, 2)
 
 
 def _plan_category_is_usable(connection, category_id: int) -> bool:
@@ -4363,18 +4530,26 @@ def _plan_category_is_usable(connection, category_id: int) -> bool:
     return category is not None and bool(category_inbound_ids(category))
 
 
+PLAN_COLUMNS = "name, duration_days, volume_gb, price, category_id, created_at, kind, price_per_gb, max_volume_gb, max_days, extra_30d_discount_percent"
+
+
 def create_custom_plan(
     name: str,
     category_id,
     min_volume_gb,
-    min_duration_days,
-    base_price,
-    price_per_gb=None,
-    price_per_day=None,
+    max_volume_gb,
+    max_days,
+    price_per_gb,
+    discount_percent=None,
 ) -> int:
-    """Add a 'کانفیگ دلخواه' item: base price covers the minimums, extras are priced by rate."""
-    name, category_id, min_volume, min_days, base, per_gb, per_day = _plan_values(
-        name, category_id, min_volume_gb, min_duration_days, base_price, price_per_gb, price_per_day,
+    """Add a 'کانفیگ دلخواه' item: the customer picks a size and a duration.
+
+    Minimum duration is always one day, so duration_days is stored as 1 and
+    `price` as the smallest package (min volume × price per GB) for displays
+    that expect a price on every row.
+    """
+    name, category_id, min_volume, max_volume, days, per_gb, discount = _plan_values(
+        name, category_id, min_volume_gb, max_volume_gb, max_days, price_per_gb, discount_percent,
     )
     connection = get_db()
     try:
@@ -4382,13 +4557,12 @@ def create_custom_plan(
             raise ValueError("دسته‌بندی انتخاب‌شده فعال نیست یا inbound ندارد.")
         try:
             cursor = connection.execute(
-                """
-                INSERT INTO products (
-                    name, duration_days, volume_gb, price, category_id, created_at,
-                    kind, price_per_gb, price_per_day
-                ) VALUES (?, ?, ?, ?, ?, ?, 'custom', ?, ?)
+                f"""
+                INSERT INTO products ({PLAN_COLUMNS})
+                VALUES (?, 1, ?, ?, ?, ?, 'custom', ?, ?, ?, ?)
                 """,
-                (name, min_days, min_volume, base, category_id, now_text(), per_gb, per_day),
+                (name, min_volume, custom_plan_price(min_volume, per_gb, 1, discount), category_id, now_text(),
+                 per_gb, max_volume, days, discount),
             )
             connection.commit()
         except sqlite3.IntegrityError:
@@ -4403,14 +4577,14 @@ def update_custom_plan(
     name: str,
     category_id,
     min_volume_gb,
-    min_duration_days,
-    base_price,
-    price_per_gb=None,
-    price_per_day=None,
+    max_volume_gb,
+    max_days,
+    price_per_gb,
+    discount_percent=None,
 ) -> bool:
     """Edit a custom plan; past orders keep their own snapshot."""
-    name, category_id, min_volume, min_days, base, per_gb, per_day = _plan_values(
-        name, category_id, min_volume_gb, min_duration_days, base_price, price_per_gb, price_per_day,
+    name, category_id, min_volume, max_volume, days, per_gb, discount = _plan_values(
+        name, category_id, min_volume_gb, max_volume_gb, max_days, price_per_gb, discount_percent,
     )
     connection = get_db()
     try:
@@ -4420,11 +4594,12 @@ def update_custom_plan(
             cursor = connection.execute(
                 """
                 UPDATE products
-                SET name = ?, duration_days = ?, volume_gb = ?, price = ?, category_id = ?,
-                    price_per_gb = ?, price_per_day = ?
+                SET name = ?, duration_days = 1, volume_gb = ?, price = ?, category_id = ?,
+                    price_per_gb = ?, max_volume_gb = ?, max_days = ?, extra_30d_discount_percent = ?
                 WHERE id = ? AND active = 1 AND kind = 'custom'
                 """,
-                (name, min_days, min_volume, base, category_id, per_gb, per_day, product_id),
+                (name, min_volume, custom_plan_price(min_volume, per_gb, 1, discount), category_id,
+                 per_gb, max_volume, days, discount, product_id),
             )
             connection.commit()
         except sqlite3.IntegrityError:
@@ -4434,32 +4609,59 @@ def update_custom_plan(
         connection.close()
 
 
-def custom_config_price(plan, volume_gb, duration_days) -> float:
-    """What a custom plan costs for a chosen size.
-
-    base price covers the plan's minimum volume and duration; everything above
-    them is charged by the plan's per-GB and per-day rates. Below the minimum
-    raises ValueError('below_minimum').
-    """
+def custom_plan_is_complete(plan) -> bool:
+    """False for a plan saved under an older model that lacks the new limits."""
     if not is_custom_plan(plan):
-        raise ValueError("این مورد کانفیگ دلخواه نیست.")
+        return False
     try:
-        volume = float(volume_gb)
-        days = int(duration_days)
-    except (TypeError, ValueError):
-        raise ValueError("حجم و مدت باید عدد باشند.") from None
-    min_volume = float(plan["volume_gb"] or 0)
-    min_days = int(plan["duration_days"] or 0)
-    if volume <= 0 or days <= 0:
-        raise ValueError("حجم و مدت باید بزرگ‌تر از صفر باشند.")
-    if volume < min_volume or days < min_days:
-        raise ValueError("below_minimum")
-    total = float(plan["price"])
-    if plan["price_per_gb"] is not None:
-        total += float(plan["price_per_gb"]) * (volume - min_volume)
-    if plan["price_per_day"] is not None:
-        total += float(plan["price_per_day"]) * (days - min_days)
-    return float(round(total))
+        return plan["max_volume_gb"] is not None and plan["max_days"] is not None and plan["price_per_gb"] is not None
+    except (KeyError, IndexError):
+        return False
+
+
+def _plan_discount_steps(duration_days: int) -> int:
+    """How many 30-day steps lie beyond the first 30 days."""
+    return max(0, (int(duration_days) - 1) // 30)
+
+
+def custom_plan_price(volume_gb, price_per_gb, duration_days, discount_percent=0) -> float:
+    """volume × price per GB, minus the percent once per 30 days beyond the first.
+
+    30 days pays the full amount, 31-60 one discount, 61-90 two, and so on.
+    """
+    total = float(volume_gb) * float(price_per_gb)
+    discount = float(discount_percent or 0)
+    return float(round(total * (1 - min(100.0, _plan_discount_steps(duration_days) * discount) / 100)))
+
+
+def custom_plan_quote(plan, volume_gb, duration_days) -> dict:
+    """The price and its parts, for screens that show how it was reached."""
+    if not custom_plan_is_complete(plan):
+        raise ValueError("این کانفیگ دلخواه هنوز کامل تنظیم نشده است.")
+    volume = _plan_number(volume_gb, "حجم")
+    days = _plan_number(duration_days, "مدت", integer=True)
+    min_volume, max_volume = float(plan["volume_gb"]), float(plan["max_volume_gb"])
+    if not min_volume <= volume <= max_volume:
+        raise ValueError("حجم خارج از بازه‌ی این کانفیگ است.")
+    if not 1 <= days <= int(plan["max_days"]):
+        raise ValueError("مدت خارج از بازه‌ی این کانفیگ است.")
+    per_gb = float(plan["price_per_gb"])
+    discount = float(plan["extra_30d_discount_percent"] or 0)
+    volume_price = round(volume * per_gb)
+    # The discount is taken from the same rounded base the customer is shown, so
+    # 'volume price − discount' always equals the amount on screen.
+    price = custom_plan_price(volume_price, 1, days, discount)
+    return {
+        "volume_price": volume_price,
+        "discount_percent": discount,
+        "discount_amount": volume_price - price,
+        "price": price,
+    }
+
+
+def custom_config_price(plan, volume_gb, duration_days) -> float:
+    """What a custom plan costs for a chosen size and duration."""
+    return float(custom_plan_quote(plan, volume_gb, duration_days)["price"])
 
 
 def create_product(
@@ -5211,6 +5413,46 @@ def get_active_order(telegram_id: int, product_id: int):
     return order
 
 
+def has_plan_order_under_review(telegram_id: int, product_id: int) -> bool:
+    """True while a receipt for this custom plan is waiting for the admins."""
+    connection = get_db()
+    try:
+        row = connection.execute(
+            """
+            SELECT 1 FROM orders
+            WHERE telegram_id = ? AND product_id = ? AND status = 'pending_admin'
+              AND expires_at > ?
+            LIMIT 1
+            """,
+            (telegram_id, product_id, now_text()),
+        ).fetchone()
+    finally:
+        connection.close()
+    return row is not None
+
+
+def cancel_open_plan_orders(telegram_id: int, product_id: int) -> int:
+    """Cancel the customer's still-unpaid orders for one custom plan.
+
+    Used when the same plan is ordered again with another size. Only
+    'pending_payment' orders are cancelled: one whose receipt is already
+    waiting for the admins stays, and the caller then returns it.
+    """
+    connection = get_db()
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE orders SET status = 'cancelled'
+            WHERE telegram_id = ? AND product_id = ? AND status = 'pending_payment'
+            """,
+            (telegram_id, product_id),
+        )
+        connection.commit()
+        return cursor.rowcount
+    finally:
+        connection.close()
+
+
 def expire_unpaid_orders(telegram_id: int, product_id: int) -> int:
     """Close stale unpaid orders before creating a new order."""
     connection = get_db()
@@ -5249,13 +5491,8 @@ def create_order(
         final_volume = float(volume_gb)
         try:
             amount = custom_config_price(product, final_volume, final_duration)
-        except ValueError as error:
-            if str(error) == "below_minimum":
-                return None, (
-                    f"حداقل این کانفیگ {fa_number(product['volume_gb'])} گیگ "
-                    f"و {fa_number(product['duration_days'])} روز است."
-                )
-            return None, "حجم یا مدت انتخاب‌شده معتبر نیست."
+        except ValueError:
+            return None, "حجم یا مدت انتخاب‌شده در بازه‌ی این کانفیگ دلخواه نیست؛ دوباره از اول انتخاب کن."
     else:
         final_duration = int(product["duration_days"]) if product["duration_days"] is not None else 0
         final_volume = float(product["volume_gb"]) if product["volume_gb"] is not None else 0.0
@@ -5269,10 +5506,26 @@ def create_order(
         product_id,
     )
 
-    if old_order:
+    if old_order and (
+        not is_custom_plan(product)
+        or (int(old_order["duration_days"]), float(old_order["volume_gb"]), float(old_order["amount"]))
+        == (final_duration, final_volume, float(amount))
+    ):
         return old_order, None
 
-    expire_unpaid_orders(telegram_id, product_id)
+    if is_custom_plan(product) and has_plan_order_under_review(telegram_id, product_id):
+        # Their receipt for this plan is already with the admins. A second live
+        # order for the same plan could be approved too and provision twice.
+        return None, (
+            "رسیدِ سفارش قبلی همین کانفیگ هنوز در حال بررسی است. "
+            "بعد از نتیجه‌ی آن می‌توانی دوباره با حجم و مدت دلخواه سفارش بدهی."
+        )
+
+    if is_custom_plan(product):
+        # The earlier unpaid order is for a package the customer no longer
+        # wants. Keeping it would leave two live orders with two amounts for
+        # one plan, and the old payment button would still charge the old one.
+        cancel_open_plan_orders(telegram_id, product_id)
 
     created_at = datetime.now()
 
@@ -6544,17 +6797,27 @@ async def send_backup_to_admins(caption: str):
             break
 
 
+def backup_caption(stamp: str, interval_hours: int) -> str:
+    """The caption under an automatic backup file: the schedule in plain words."""
+    if interval_hours % 24 == 0:
+        days = interval_hours // 24
+        schedule = "هر روز یک‌بار" if days == 1 else f"هر {fa_number(days)} روز یک‌بار"
+    else:
+        schedule = f"هر {fa_number(interval_hours)} ساعت"
+    return (
+        "💾 <b>بک‌آپ خودکار دیتابیس</b>\n\n"
+        f"🕐 زمان: {stamp}\n"
+        f"🔄 {schedule}"
+    )
+
+
 async def backup_worker():
     while True:
         await asyncio.sleep(
             BACKUP_INTERVAL_HOURS * 3600
         )
 
-        await send_backup_to_admins(
-            "💾 <b>بک‌آپ خودکار دیتابیس</b>\n\n"
-            f"🕐 زمان: {now_text()}\n"
-            f"🔄 هر {BACKUP_INTERVAL_HOURS} ساعت"
-        )
+        await send_backup_to_admins(backup_caption(now_text(), BACKUP_INTERVAL_HOURS))
 
 
 # =========================================================
@@ -6779,13 +7042,7 @@ async def start_handler(
         return
 
     # Everyone sees the shop, including admins: they need to see what customers see.
-    text = (
-        "👋 به <b>Lite</b> خوش آمدی.\n\n"
-        "اشتراک VPN رو در چند ثانیه بگیر:\n"
-        "۱. روی «🛒 خرید اشتراک» بزن\n"
-        "۲. روش پرداخت رو انتخاب کن\n"
-        "۳. لینک اتصال همون‌جا برات ارسال می‌شه"
-    )
+    text = welcome_text(message.from_user.first_name or "")
     if is_admin(message.from_user.id):
         text += "\n\n🛠 پنل مدیریت: /admin"
     await message.answer(text, reply_markup=get_main_keyboard(), parse_mode="HTML")
@@ -6795,16 +7052,7 @@ async def start_handler(
 async def help_handler(message: Message, state: FSMContext):
     await state.clear()
     save_user(message.from_user)
-    text = (
-        "ℹ️ <b>راهنمای Lite</b>\n\n"
-        "🛒 <b>خرید اشتراک</b> — انتخاب محصول و پرداخت کارت‌به‌کارت یا با کیف پول\n"
-        "📦 <b>اشتراک‌های من</b> — لینک اتصال و مصرف باقی‌مانده\n"
-        "🎁 <b>تست رایگان</b> — یک‌بار برای هر کاربر\n"
-        "👤 <b>حساب کاربری</b> — موجودی و شارژ کیف پول\n"
-        "📚 <b>آموزش اتصال</b> — نصب برنامه و وصل‌شدن"
-    )
-    if SUPPORT_USERNAME:
-        text += f"\n🆘 <b>پشتیبانی</b> — {html.escape(SUPPORT_USERNAME)}"
+    text = help_text()
     if is_admin(message.from_user.id):
         text += "\n\n🛠 مدیریت: /admin"
     await message.answer(text, reply_markup=get_main_keyboard(), parse_mode="HTML")
@@ -6828,7 +7076,7 @@ async def admin_handler(
     await state.clear()
 
     await message.answer(
-        f"🛠 پنل مدیریت Lite\n{auto_approve_mode_text()}",
+        f"🛠 پنل مدیریت {brand_name()}\n{auto_approve_mode_text()}",
         reply_markup=admin_keyboard,
     )
 
@@ -6862,7 +7110,7 @@ async def admin_back_to_main_handler(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
     await state.clear()
-    await message.answer(f"🛠 پنل مدیریت Lite\n{auto_approve_mode_text()}", reply_markup=admin_keyboard)
+    await message.answer(f"🛠 پنل مدیریت {brand_name()}\n{auto_approve_mode_text()}", reply_markup=admin_keyboard)
 
 
 @dp.message(F.text == "❌ لغو")
@@ -7361,9 +7609,8 @@ async def stock_product_callback(
     if is_custom_plan(product):
         await callback.message.answer(
             f"🧩 <b>{html.escape(product['name'])}</b> یک کانفیگ دلخواه است و موجودی دستی ندارد.\n"
-            f"مشتری حجم و مدت را خودش انتخاب می‌کند؛ قیمت پایه <b>{fa_number(product['price'])}</b> تومان "
-            f"حداقل <b>{fa_number(product['volume_gb'])}</b> گیگ و <b>{fa_number(product['duration_days'])}</b> روز را پوشش می‌دهد.\n"
-            "برای تغییر قیمت‌ها از وب‌پنل، بخش محصولات، ✏️ ویرایش را بزن.",
+            f"{custom_plan_rules_text(product)}\n"
+            "برای تغییر آن از وب‌پنل، بخش محصولات، ✏️ ویرایش را بزن.",
             reply_markup=admin_keyboard,
             parse_mode="HTML",
         )
@@ -8473,16 +8720,7 @@ async def products_report(
             f"🛍 نام: <b>{html.escape(product['name'])}</b>\n"
         )
         if is_custom_plan(product):
-            per_gb = f"{fa_number(product['price_per_gb'])} تومان به ازای هر گیگ اضافه" if product["price_per_gb"] is not None else "حجم ثابت"
-            per_day = f"{fa_number(product['price_per_day'])} تومان به ازای هر روز اضافه" if product["price_per_day"] is not None else "مدت ثابت"
-            text += (
-                "🧩 کانفیگ دلخواه\n"
-                f"⏳ حداقل مدت: {fa_number(product['duration_days'])} روز\n"
-                f"📊 حداقل حجم: {fa_number(product['volume_gb'])} گیگ\n"
-                f"💰 قیمت پایه: {fa_number(product['price'])} تومان\n"
-                f"➕ {per_gb}\n"
-                f"➕ {per_day}\n"
-            )
+            text += f"🧩 کانفیگ دلخواه — {custom_plan_rules_text(product)}\n"
             continue
         text += (
             f"⏳ مدت: {product['duration_days']} روز\n"
@@ -9005,13 +9243,43 @@ async def buy_start(
     )
 
 
+def custom_plan_rules_text(plan) -> str:
+    """A plan's limits and rates in Persian digits, for admin-facing texts."""
+    if not custom_plan_is_complete(plan):
+        return "تنظیماتش کامل نیست (حداکثر حجم، حداکثر روز یا قیمت هر گیگ ثبت نشده) و به مشتری نمایش داده نمی‌شود."
+    discount = float(plan["extra_30d_discount_percent"] or 0)
+    text = (
+        f"حجم از <b>{fa_number(plan['volume_gb'])}</b> تا <b>{fa_number(plan['max_volume_gb'])}</b> گیگ، "
+        f"هر گیگ <b>{fa_number(plan['price_per_gb'])}</b> تومان؛ "
+        f"مدت از ۱ تا <b>{fa_number(plan['max_days'])}</b> روز"
+    )
+    if discount:
+        text += f"؛ بیش از ۳۰ روز، به ازای هر ۳۰ روزِ اضافه <b>{fa_number(discount)}٪</b> تخفیف"
+    return text + "."
+
+
+def _plan_summary(plan, volume, duration_days, quote: dict) -> str:
+    """The lines under '🧩 کانفیگ دلخواه شما' on the payment screen."""
+    lines = [
+        f"📊 حجم: <b>{fa_number(volume)}</b> گیگ × {fa_number(plan['price_per_gb'])} = "
+        f"<b>{fa_number(quote['volume_price'])}</b> تومان",
+        f"⏳ مدت: <b>{fa_number(duration_days)}</b> روز",
+    ]
+    if quote["discount_amount"]:
+        lines.append(
+            f"🏷 تخفیف بیش از ۳۰ روز ({fa_number(quote['discount_percent'])}٪): "
+            f"<b>−{fa_number(quote['discount_amount'])}</b> تومان"
+        )
+    return "\n".join(lines)
+
+
 @dp.callback_query(F.data.startswith("custom_config:"))
 async def custom_config_pick(callback: CallbackQuery, state: FSMContext):
     """'🧩 کانفیگ دلخواه' pressed: ask for the volume, in GB."""
     raw_id = callback.data.split(":", 1)[1]
     plan = get_product(int(raw_id)) if raw_id.isdigit() else None
-    if plan is None or not is_custom_plan(plan):
-        await callback.answer("این مورد کانفیگ دلخواه نیست.", show_alert=True)
+    if plan is None or not is_custom_plan(plan) or not custom_plan_is_complete(plan):
+        await callback.answer("این کانفیگ دلخواه در حال حاضر در دسترس نیست.", show_alert=True)
         return
     save_user(callback.from_user)
     await state.clear()
@@ -9019,9 +9287,9 @@ async def custom_config_pick(callback: CallbackQuery, state: FSMContext):
     await state.update_data(custom_plan_id=plan["id"])
     await callback.message.answer(
         "🧩 <b>کانفیگ دلخواه</b>\n\n"
-        f"📊 حجم موردنظر را برحسب گیگ بفرست.\n"
-        f"حداقل: <b>{fa_number(plan['volume_gb'])}</b> گیگ — قیمت پایه "
-        f"<b>{fa_number(plan['price'])}</b> تومان\n"
+        f"قیمت: هر گیگ <b>{fa_number(plan['price_per_gb'])}</b> تومان\n"
+        f"حجم می‌تواند بین <b>{fa_number(plan['volume_gb'])}</b> تا <b>{fa_number(plan['max_volume_gb'])}</b> گیگ باشد.\n\n"
+        "📊 حجم موردنظر را برحسب گیگ بفرست.\n"
         "مثال: 20",
         reply_markup=cancel_keyboard,
         parse_mode="HTML",
@@ -9031,19 +9299,16 @@ async def custom_config_pick(callback: CallbackQuery, state: FSMContext):
 
 @dp.message(CustomConfigStates.waiting_volume)
 async def custom_config_volume(message: Message, state: FSMContext):
-    """The customer's volume; must be a number and at least the plan's minimum."""
+    """The customer's volume; must be a number inside the plan's range."""
     data = await state.get_data()
     plan = get_product(data.get("custom_plan_id") or 0)
-    if plan is None or not is_custom_plan(plan):
+    if plan is None or not custom_plan_is_complete(plan):
         await state.clear()
         await message.answer("این کانفیگ دیگر در دسترس نیست؛ دوباره از «🛒 خرید اشتراک» شروع کن.", reply_markup=get_main_keyboard())
         return
     volume = parse_number(message.text)
     if volume is None or volume <= 0:
-        await message.answer(
-            "فقط عدد وارد کن؛ مثلاً 20",
-            reply_markup=cancel_keyboard,
-        )
+        await message.answer("فقط عدد وارد کن؛ مثلاً 20", reply_markup=cancel_keyboard)
         return
     if volume < float(plan["volume_gb"]):
         await message.answer(
@@ -9051,18 +9316,19 @@ async def custom_config_volume(message: Message, state: FSMContext):
             reply_markup=cancel_keyboard,
         )
         return
-    if plan["price_per_gb"] is None and volume > float(plan["volume_gb"]):
+    if volume > float(plan["max_volume_gb"]):
         await message.answer(
-            f"این کانفیگ حجم ثابت {fa_number(plan['volume_gb'])} گیگ دارد و حجم بیشتر قابل انتخاب نیست.",
+            f"حداکثر حجم این کانفیگ {fa_number(plan['max_volume_gb'])} گیگ است. یک عدد برابر یا کمتر بفرست:",
             reply_markup=cancel_keyboard,
         )
         return
     await state.update_data(custom_volume=volume)
     await state.set_state(CustomConfigStates.waiting_duration)
+    discount = float(plan["extra_30d_discount_percent"] or 0)
     await message.answer(
         "⏳ مدت موردنظر را برحسب روز بفرست.\n"
-        f"حداقل: <b>{fa_number(plan['duration_days'])}</b> روز\n"
-        "مثال: 90",
+        f"حداقل ۱ روز و حداکثر <b>{fa_number(plan['max_days'])}</b> روز."
+        + (f"\nبیش از ۳۰ روز، به ازای هر ۳۰ روزِ اضافه <b>{fa_number(discount)}٪</b> تخفیف می‌گیری." if discount else ""),
         reply_markup=cancel_keyboard,
         parse_mode="HTML",
     )
@@ -9074,29 +9340,26 @@ async def custom_config_duration(message: Message, state: FSMContext):
     data = await state.get_data()
     plan = get_product(data.get("custom_plan_id") or 0)
     volume = data.get("custom_volume")
-    if plan is None or not is_custom_plan(plan) or volume is None:
+    if plan is None or not custom_plan_is_complete(plan) or volume is None:
         await state.clear()
         await message.answer("این کانفیگ دیگر در دسترس نیست؛ دوباره از «🛒 خرید اشتراک» شروع کن.", reply_markup=get_main_keyboard())
         return
     duration_value = parse_number(message.text)
     if duration_value is None or duration_value <= 0 or duration_value != int(duration_value):
-        await message.answer(
-            "فقط عدد وارد کن؛ مثلاً 90",
-            reply_markup=cancel_keyboard,
-        )
+        await message.answer("فقط عدد وارد کن؛ مثلاً 90", reply_markup=cancel_keyboard)
         return
     duration = int(duration_value)
-    if duration < int(plan["duration_days"]):
+    if duration > int(plan["max_days"]):
         await message.answer(
-            f"حداقل مدت این کانفیگ {fa_number(plan['duration_days'])} روز است. یک عدد برابر یا بیشتر بفرست:",
+            f"حداکثر مدت این کانفیگ {fa_number(plan['max_days'])} روز است. یک عدد برابر یا کمتر بفرست:",
             reply_markup=cancel_keyboard,
         )
         return
-    if plan["price_per_day"] is None and duration > int(plan["duration_days"]):
-        await message.answer(
-            f"این کانفیگ مدت ثابت {fa_number(plan['duration_days'])} روز دارد و مدت بیشتر قابل انتخاب نیست.",
-            reply_markup=cancel_keyboard,
-        )
+    try:
+        quote = custom_plan_quote(plan, volume, duration)
+    except ValueError:
+        await state.clear()
+        await message.answer("حجم یا مدت انتخاب‌شده در بازه‌ی این کانفیگ نیست؛ دوباره از «🛒 خرید اشتراک» شروع کن.", reply_markup=get_main_keyboard())
         return
     await state.clear()
     order, error = create_order(
@@ -9108,6 +9371,10 @@ async def custom_config_duration(message: Message, state: FSMContext):
     if error:
         await message.answer(error, reply_markup=get_main_keyboard())
         return
+    # Show what the order actually is: when an identical unpaid order already
+    # existed it is returned instead, and that is the one that will be paid.
+    shown_volume, shown_days = float(order["volume_gb"]), int(order["duration_days"])
+    shown_quote = custom_plan_quote(plan, shown_volume, shown_days)
     user = get_user(message.from_user.id)
     balance = float(user["balance"]) if user else 0.0
     final_price = float(order["amount"])
@@ -9115,9 +9382,8 @@ async def custom_config_duration(message: Message, state: FSMContext):
     await message.answer(
         "🧩 <b>کانفیگ دلخواه شما</b>\n\n"
         f"📦 {html.escape(plan['name'])}\n"
-        f"📊 حجم: <b>{fa_number(volume)}</b> گیگ\n"
-        f"⏳ مدت: <b>{fa_number(duration)}</b> روز\n"
-        f"💰 مبلغ: <b>{fa_number(final_price)}</b> تومان\n"
+        f"{_plan_summary(plan, shown_volume, shown_days, shown_quote)}\n\n"
+        f"💰 مبلغ قابل پرداخت: <b>{fa_number(final_price)}</b> تومان\n"
         f"\n👛 موجودی کیف پول شما: <b>{fa_number(balance)}</b> تومان",
         reply_markup=buy_payment_method_keyboard(order["id"], wallet_ok=affordable),
         parse_mode="HTML",
@@ -10866,33 +11132,8 @@ async def main():
             print("Telegram is currently unreachable; polling will continue and retry.", flush=True)
         print("Bot started...", flush=True)
 
-        # اطلاع‌رسانی خودکار نصب/راه‌اندازی موفق به سوپرادمین‌ها.
-        # فقط یک‌بار در هر استارتاپ ارسال می‌شود و مقادیر حساس را شامل نمی‌شود.
-        async def notify_admins_startup():
-            try:
-                me = await bot.get_me()
-            except Exception as error:
-                print("خطا در دریافت اطلاعات ربات:", error)
-                return
-            web_port = os.getenv("WEB_PORT", "8090")
-            # آدرس پنل: روی Railway دامنهٔ عمومی، در غیر این صورت IP سرور.
-            panel_address = detect_panel_address()
-            message = (
-                "✅ <b>نصب و راه‌اندازی با موفقیت انجام شد</b>\n\n"
-                f"🤖 ربات: @{html.escape(me.username or '')}\n"
-                f"📡 وضعیت ربات: <b>فعال</b>\n"
-                f"🌐 آدرس وب‌پنل: <code>{html.escape(panel_address)}</code>\n\n"
-                "🛠 پنل مدیریت ترمینال:\n"
-                "<code>sudo litebot-menu</code>\n\n"
-                "⚙️ تنظیمات از داخل وب‌پنل در بخش «کنترل Bot و تنظیمات» قابل تغییر است."
-            )
-            for admin_id in admin_ids_for_notifications():
-                try:
-                    await bot.send_message(admin_id, message, parse_mode="HTML")
-                except Exception as error:
-                    print("خطا در ارسال پیام نصب به ادمین:", error)
-
-        asyncio.create_task(notify_admins_startup())
+        # اطلاع‌رسانی راه‌اندازی موفق به سوپرادمین‌ها (مقادیر حساس را شامل نمی‌شود).
+        asyncio.create_task(notify_admins_startup(bot))
 
         await dp.start_polling(bot)
 
