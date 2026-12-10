@@ -1,7 +1,7 @@
 import os
 
 os.environ.setdefault("BOT_TOKEN", "123456:TEST_TOKEN")
-os.environ.setdefault("ADMIN_IDS", "1")
+os.environ["ADMIN_IDS"] = "1"  # these tests use admin id 1; ignore the machine's own ADMIN_IDS
 os.environ.setdefault("REQUIRED_CHANNEL", "")
 
 import asyncio

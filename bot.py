@@ -858,7 +858,7 @@ PANEL_FORM_HTML = """<div class='card'><h2>افزودن پنل</h2><form method=
 <div class='field'><label>نوع پنل</label><select name='panel_type' id='panel_type'><option value='xui'>3x-ui</option><option value='pasarguard'>PasarGuard</option></select></div>
 <div class='field'><label>نام پنل</label><input name='name' required placeholder='مثلاً آلمان ۱'></div>
 <div class='field'><label>آدرس پنل</label><input name='base_url' placeholder='https://panel.example.com' required><div class='hint' data-for='pasarguard' hidden>آدرس داشبورد PasarGuard، همراه با پورت؛ مثل https://panel.example.com:2087</div></div>
-<div class='field' data-for='xui'><label>لینک Subscription نمونه</label><input name='subscription_url' placeholder='https://sub.example.com/sub/{sub_id}'><div class='hint'>یک لینک ساب از همین پنل کپی کن؛ ربات بقیه را می‌سازد. می‌توانی از {sub_id} در قالب استفاده کنی.</div></div>
+<div class='field'><label>لینک Subscription نمونه</label><input name='subscription_url' placeholder='https://sub.example.com/sub/{sub_id}'><div class='hint' data-for='xui'>یک لینک ساب از همین پنل کپی کن؛ ربات بقیه را می‌سازد. می‌توانی از {sub_id} در قالب استفاده کنی.</div></div>
 <div class='field'><label>API Key</label><input name='api_token' type='password' required><div class='hint' data-for='xui'>توکن API از تنظیمات پنل 3x-ui.</div><div class='hint' data-for='pasarguard' hidden>کلیدی که با pg_key_ شروع می‌شود، از بخش API Keys در تنظیمات PasarGuard.</div></div>
 <div class='form-actions'><button class='btn'>ذخیره پنل</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>
 <script>(function(){var sel=document.getElementById('panel_type');function sync(){var t=sel.value;document.querySelectorAll('[data-for]').forEach(function(el){var on=el.getAttribute('data-for')===t;el.hidden=!on;el.querySelectorAll('input').forEach(function(i){i.disabled=!on})})}sel.addEventListener('change',sync);sync()})();</script>"""
@@ -7382,8 +7382,11 @@ async def product_create_callback(callback: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "product_report")
 async def product_report_callback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("دسترسی ندارید.", show_alert=True)
+        return
     await callback.answer()
-    await products_report(callback.message)
+    await products_report(callback.message, actor_id=callback.from_user.id)
 
 
 @dp.callback_query(F.data == "product_edit_list")
@@ -7479,8 +7482,11 @@ async def product_edit_category_callback(callback: CallbackQuery, state: FSMCont
 
 @dp.callback_query(F.data == "product_stock")
 async def product_stock_callback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("دسترسی ندارید.", show_alert=True)
+        return
     await callback.answer()
-    await add_stock_start(callback.message)
+    await add_stock_start(callback.message, actor_id=callback.from_user.id)
 
 
 @dp.callback_query(F.data == "admin_back")
@@ -7725,8 +7731,10 @@ async def receive_product_category(message: Message, state: FSMContext):
 @dp.message(F.text == "📦 افزودن موجودی")
 async def add_stock_start(
     message: Message,
+    actor_id: int | None = None,
 ):
-    if not is_admin(message.from_user.id):
+    """`actor_id` is the admin who pressed; from a callback, message.from_user is the bot."""
+    if not is_admin(actor_id if actor_id is not None else message.from_user.id):
         return
 
     products = get_products()
@@ -8873,8 +8881,10 @@ async def receive_tutorial_video_link(
 @dp.message(F.text == "📊 گزارش محصولات")
 async def products_report(
     message: Message,
+    actor_id: int | None = None,
 ):
-    if not is_admin(message.from_user.id):
+    """`actor_id` is the admin who pressed; from a callback, message.from_user is the bot."""
+    if not is_admin(actor_id if actor_id is not None else message.from_user.id):
         return
 
     products = get_products()
@@ -9408,7 +9418,7 @@ async def buy_start(
 
     fixed = [item for item in products if not is_custom_plan(item)]
     if len(products) == 1 and len(fixed) == 1:
-        await buy_product_by_id(message, fixed[0])
+        await buy_product_for(message.from_user, message, fixed[0])
         return
 
     await message.answer(
@@ -9564,10 +9574,16 @@ async def custom_config_duration(message: Message, state: FSMContext):
     )
 
 
-async def buy_product_by_id(message: Message, product):
-    """Open the payment step (shared by the product list and the single-product shortcut)."""
+async def buy_product_for(actor, message: Message, product):
+    """Open the payment step (shared by the product list and the single-product shortcut).
+
+    `actor` is the Telegram user who is buying. It is passed explicitly: when
+    this runs from a callback, `message` is the message the bot sent, so
+    message.from_user is the bot and the order would be stored under the
+    bot's id.
+    """
     order, error = create_order(
-        telegram_id=message.from_user.id,
+        telegram_id=actor.id,
         product_id=product["id"],
     )
 
@@ -9578,11 +9594,11 @@ async def buy_product_by_id(message: Message, product):
         )
         return
 
-    user = get_user(message.from_user.id)
+    user = get_user(actor.id)
     balance = float(user["balance"]) if user else 0.0
-    final_price = price_for_user(message.from_user.id, float(product["price"]))
+    final_price = price_for_user(actor.id, float(product["price"]))
     affordable = balance >= final_price
-    discount_note = reseller_price_note(message.from_user.id, float(product["price"]))
+    discount_note = reseller_price_note(actor.id, float(product["price"]))
 
     await message.answer(
         "🛍 <b>روش پرداخت را انتخاب کن</b>\n\n"
@@ -9628,7 +9644,7 @@ async def buy_product_callback(
         )
         return
 
-    await buy_product_by_id(callback.message, product)
+    await buy_product_for(callback.from_user, callback.message, product)
     await callback.answer()
 
 
