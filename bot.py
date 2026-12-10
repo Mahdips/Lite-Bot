@@ -262,6 +262,7 @@ WEB_ADMIN_HTML = ("""
 <div class="side-foot">{{ brand }}</div>
 </aside>
 <main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><a class="theme-switch" href="/admin/toggle-theme?section=/admin?section={{ section }}"><span class="theme-option" data-theme-option="light">☀️ روشن</span><span class="theme-option" data-theme-option="dark">🌙 تیره</span></a><div class="avatar">A</div><span class="dot"></span> پنل مدیریت</div></div>
+{% if storage_warning %}<div class="flash volume-warning" style="border:1px solid #c0392b;background:#fdecea;color:#7b241c;font-weight:700;line-height:1.9">{{storage_warning}}</div>{% endif %}
 {% if flash %}<div class="flash">{{flash}}</div>{% endif %}
 {{ body|safe }}
 </main></div>
@@ -326,7 +327,7 @@ def panel_server_status(timeout: float = 2.5) -> list[dict]:
 def web_render(section, title, body, request, flash=None):
     theme = request.cookies.get("lite_theme", "light")
     body_class = "dark" if theme == "dark" else ""
-    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, body_class=body_class, flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash"), brand=brand_name(), logo=BRAND_LOGO_URI))
+    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, body_class=body_class, storage_warning=persistent_storage_warning(), flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash"), brand=brand_name(), logo=BRAND_LOGO_URI))
 
 def web_guard(request):
     token=request.cookies.get(WEB_SESSION_COOKIE)
@@ -1426,6 +1427,38 @@ def _detect_container_platform() -> bool:
 
 
 IS_CONTAINER_PLATFORM = _detect_container_platform()
+
+
+def is_mount_point(path, mounts_file="/proc/mounts") -> bool:
+    """Is `path` itself a mount point? A Railway volume is one; the plain
+    directory baked into the image is not, and is wiped on every redeploy."""
+    target = str(path).rstrip("/") or "/"
+    try:
+        with open(mounts_file, encoding="utf-8") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) > 1 and parts[1] == target:
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+VOLUME_WARNING = (
+    "⚠️ حافظه‌ی دائمی وصل نیست: این پنل روی Railway بدون Volume اجرا می‌شود و "
+    "با هر بار دیپلوی، پنل‌ها، محصولات، کاربران و سفارش‌ها پاک می‌شوند. "
+    "برای نگه‌داشتن داده‌ها در داشبورد Railway برو به Settings → Volumes → Add Volume "
+    "و مسیر mount را /app/data بگذار."
+)
+
+
+def persistent_storage_warning(mounts_file="/proc/mounts"):
+    """Text of the warning when the database will not survive a redeploy."""
+    if not IS_CONTAINER_PLATFORM:
+        return None
+    if is_mount_point(DATABASE_FILE.parent, mounts_file=mounts_file):
+        return None
+    return VOLUME_WARNING
 
 STARTUP_NOTICE_SETTING = "startup_notice_sent"
 
