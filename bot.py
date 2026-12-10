@@ -806,6 +806,7 @@ async def web_admin(request: Request):
         rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
         rows = [dict(r) for r in rows]  # sqlite3.Row is read-only; the plan cells are added below
         for r in rows:
+            r["sort_view"] = r["sort_order"] if r["sort_order"] is not None else 100
             if r["kind"] == "custom":
                 r["plan_incomplete"] = r["max_volume_gb"] is None or r["max_days"] is None or r["price_per_gb"] is None
                 r["plan_days"] = f"۱ تا {fa_number(r['max_days'])} روز" if r["max_days"] is not None else "—"
@@ -813,7 +814,7 @@ async def web_admin(request: Request):
                     f"{fa_number(r['volume_gb'])} تا {fa_number(r['max_volume_gb'])} گیگ" if r["max_volume_gb"] is not None else "—"
                 )
                 r["plan_rate"] = f"هر گیگ {fa_number(r['price_per_gb'])} تومان" if r["price_per_gb"] is not None else "—"
-        body=_JINJA.from_string("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.<br>«کانفیگ دلخواه» یک قلم جدا است: مشتری حجم را بین حداقل و حداکثر و مدت را تا حداکثر روز انتخاب می‌کند. قیمت = حجم × قیمت هر گیگ؛ بیش از ۳۰ روز، به ازای هر ۳۰ روزِ اضافه درصدِ تخفیف از کل مبلغ کم می‌شود. ته لیست خرید ربات نمایش داده می‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn' href='/admin/custom-plan/new'>＋ افزودن کانفیگ دلخواه</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}{% if r['kind']=='custom' %} <span class='badge'>کانفیگ دلخواه</span>{% if r['plan_incomplete'] %} <span class='badge off'>نیاز به تکمیل</span>{% endif %}{% endif %}</td>{% if r['kind']=='custom' %}<td>{{r['plan_days']}}</td><td>{{r['plan_volume']}}</td><td>{{r['plan_rate']}}</td>{% else %}<td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td>{% endif %}<td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
+        body=_JINJA.from_string("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.<br>«کانفیگ دلخواه» یک قلم جدا است: مشتری حجم را بین حداقل و حداکثر و مدت را تا حداکثر روز انتخاب می‌کند. قیمت = حجم × قیمت هر گیگ؛ بیش از ۳۰ روز، به ازای هر ۳۰ روزِ اضافه درصدِ تخفیف از کل مبلغ کم می‌شود. ته لیست خرید ربات نمایش داده می‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn' href='/admin/custom-plan/new'>＋ افزودن کانفیگ دلخواه</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}{% if r['kind']=='custom' %} <span class='badge'>کانفیگ دلخواه</span>{% if r['plan_incomplete'] %} <span class='badge off'>نیاز به تکمیل</span>{% endif %}{% endif %}</td>{% if r['kind']=='custom' %}<td>{{r['plan_days']}}</td><td>{{r['plan_volume']}}</td><td>{{r['plan_rate']}}</td>{% else %}<td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td>{% endif %}<td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/product/{{r['id']}}/sort' class='sort-form'><input name='sort_order' type='number' min='0' step='1' value="{{r['sort_view']}}" title='ترتیب نمایش'><button class='btn secondary' title='ذخیره ترتیب'>↕</button></form><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
     elif section=="public-products":
         rows=connection.execute("select products.*, categories.name as category_name from products join categories on categories.id=products.category_id join xui_panels on xui_panels.id=categories.panel_id where products.active=1 and categories.active=1 and xui_panels.active=1 order by products.id desc").fetchall()
         body=_JINJA.from_string("""<div class='card'><h2>محصولات قابل نمایش برای کاربر</h2><p class='muted'>فقط محصولاتی که کاربر می‌تواند ببیند و بخرد؛ همه از پنل‌های متصل ساخته می‌شوند.</p><div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>مدل پنل</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name']}}</td></tr>{% else %}<tr><td colspan='5'>محصول فعالی برای فروش وجود ندارد.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows); title="محصولات قابل نمایش برای کاربر"
@@ -1060,7 +1061,7 @@ async def web_product_new(request: Request):
         # The dropdown alone would look like a bug; point at the missing step.
         body=f"""<div class='card'><h2>افزودن محصول پنلی</h2><div class='empty'><div class='ic'>🗂</div>اول یک «مدل inbound» (دسته‌بندی) بساز؛ محصول به آن وصل می‌شود و inboundها از پنل کشیده می‌شوند.</div><div class='actions'><a class='btn' href='/admin/category/new'>＋ افزودن دسته‌بندی و انتخاب Inbound</a><a class='btn secondary' href='/admin?section=panels'>رفتن به پنل‌ها</a></div></div>"""
         return web_render("products", "افزودن محصول پنلی", body, request)
-    body=f"""<div class='card'><h2>افزودن محصول پنلی</h2><p class='muted'>محصول فقط به مدل inbound وصل می‌شود و موجودی دستی ندارد.</p><form method='post' class='form-grid'><div class='field'><label>نام محصول</label><input name='name' required></div><div class='field'><label>مدت (روز)</label><input name='duration_days' type='number' min='1' required></div><div class='field'><label>حجم (GB)</label><input name='volume_gb' type='number' min='0.01' step='0.01' required></div><div class='field'><label>قیمت (تومان)</label><input name='price' type='number' min='0' step='1' required></div><div class='field'><label>مدل inbound</label><select name='category_id' required><option value=''>انتخاب کن</option>{options}</select></div><div class='form-actions'><button class='btn'>ذخیره محصول</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
+    body=f"""<div class='card'><h2>افزودن محصول پنلی</h2><p class='muted'>محصول فقط به مدل inbound وصل می‌شود و موجودی دستی ندارد.</p><form method='post' class='form-grid'><div class='field'><label>نام محصول</label><input name='name' required></div><div class='field'><label>مدت (روز)</label><input name='duration_days' type='number' min='1' required></div><div class='field'><label>حجم (GB)</label><input name='volume_gb' type='number' min='0.01' step='0.01' required></div><div class='field'><label>قیمت (تومان)</label><input name='price' type='number' min='0' step='1' required></div><div class='field'><label>ترتیب نمایش (عدد کوچک‌تر = بالاتر در لیست ربات)</label><input name='sort_order' type='number' value='100' min='0' step='1'></div><div class='field'><label>مدل inbound</label><select name='category_id' required><option value=''>انتخاب کن</option>{options}</select></div><div class='form-actions'><button class='btn'>ذخیره محصول</button><a href='/admin?section=products' class='btn secondary'>انصراف</a></div></form></div>"""
     return web_render("products", "افزودن محصول پنلی", body, request)
 
 @app.get("/admin/custom-plan/new", response_class=HTMLResponse)
@@ -1088,12 +1089,12 @@ async def web_product_create(request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     form=await request.form()
     try:
-        name=str(form.get("name") or "").strip(); days=int(form.get("duration_days")); volume=float(form.get("volume_gb")); price=float(form.get("price")); category_id=int(form.get("category_id"))
+        name=str(form.get("name") or "").strip(); days=int(form.get("duration_days")); volume=float(form.get("volume_gb")); price=float(form.get("price")); category_id=int(form.get("category_id")); sort_order=int(str(form.get("sort_order") or "100").strip())
         category=get_category_with_panel(category_id)
         if not name or days <= 0 or volume <= 0 or price < 0 or category is None or not category_inbound_ids(category): raise ValueError
     except (TypeError, ValueError):
         return web_render("products", "افزودن محصول پنلی", "<div class='card'>اطلاعات واردشده معتبر نیست یا مدل inbound انتخاب‌شده فعال نیست.</div>", request)
-    if create_product(name, days, volume, price, category_id) is None:
+    if create_product(name, days, volume, price, category_id, sort_order=sort_order) is None:
         return web_render("products", "افزودن محصول پنلی", "<div class='card'>محصولی با این نام قبلاً ثبت شده است.</div>", request)
     return RedirectResponse("/admin?section=products", status_code=303)
 
@@ -1109,6 +1110,7 @@ async def web_product_edit(product_id: int, request: Request):
     options = "".join(f"<option value='{c['id']}' {'selected' if c['id'] == product['category_id'] else ''}>{html.escape(c['name'])} (پنل {c['panel_id']})</option>" for c in categories)
     name_field = f"<div class='field'><label>نام</label><input name='name' value='{html.escape(str(product['name']), quote=True)}' required></div>"
     base_fields = (
+        f"<div class='field'><label>ترتیب نمایش (عدد کوچک‌تر = بالاتر در لیست ربات)</label><input name='sort_order' type='number' min='0' step='1' value='{product['sort_order'] if product['sort_order'] is not None else 100}'></div>"
         f"<div class='field'><label>مدت (روز)</label><input name='duration_days' type='number' min='1' value='{product['duration_days']}' required></div>"
         f"<div class='field'><label>حجم (GB)</label><input name='volume_gb' type='number' min='0.01' step='0.01' value='{product['volume_gb']}' required></div>"
         f"<div class='field'><label>قیمت (تومان)</label><input name='price' type='number' min='0' step='1' value='{product['price']}' required></div>"
@@ -1141,12 +1143,12 @@ async def web_product_edit_save(product_id: int, request: Request):
     form = await request.form()
     try:
         name = str(form.get("name") or "").strip()
-        days = int(form.get("duration_days")); volume = float(form.get("volume_gb")); price = float(form.get("price")); category_id = int(form.get("category_id"))
+        days = int(form.get("duration_days")); volume = float(form.get("volume_gb")); price = float(form.get("price")); category_id = int(form.get("category_id")); sort_order = int(str(form.get("sort_order") or "100").strip())
         category = get_category_with_panel(category_id)
         if not name or days <= 0 or volume <= 0 or price < 0 or category is None or not category_inbound_ids(category): raise ValueError
     except (TypeError, ValueError):
         return web_render("products", "ویرایش Config", "<div class='card'>اطلاعات نامعتبر است یا مدل inbound فعال نیست.</div>", request)
-    if not update_product(product_id, name, days, volume, price, category_id):
+    if not update_product(product_id, name, days, volume, price, category_id, sort_order=sort_order):
         return web_render("products", "ویرایش Config", "<div class='card'>ویرایش انجام نشد؛ نام تکراری یا محصول غیرفعال است.</div>", request)
     return RedirectResponse("/admin?section=products", status_code=303)
 
@@ -1228,10 +1230,28 @@ async def web_panel_status_route(request: Request):
 async def web_product_delete(product_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con=get_db()
-    cur=con.execute("UPDATE products SET active=0, category_id=NULL WHERE id=?", (product_id,))
+    # free the name: uniqueness binds only live products (name_key), so the
+    # admin can create a product with the same name again. The row survives:
+    # historical orders still point at it.
+    cur=con.execute(
+        "UPDATE products SET active=0, category_id=NULL, name_key = name || '##deleted##' || id WHERE id=?",
+        (product_id,),
+    )
     con.commit()
     con.close()
     return RedirectResponse("/admin?section=products", status_code=303)
+
+@app.post("/admin/product/{product_id}/sort")
+async def web_product_sort(product_id: int, request: Request):
+    """Quick reposition from the products table."""
+    if not web_guard(request): return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    try:
+        set_product_sort_order(product_id, form.get("sort_order"))
+    except ValueError as error:
+        return RedirectResponse("/admin?section=products&flash=" + quote(str(error)), status_code=303)
+    return RedirectResponse("/admin?section=products", status_code=303)
+
 
 @app.post("/admin/product/{product_id}/disable")
 async def web_product_disable(product_id: int, request: Request):
@@ -2914,7 +2934,10 @@ def init_database():
         """
         CREATE TABLE IF NOT EXISTS products (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
+            -- uniqueness of LIVE names is the partial unique index on name_key;
+            -- the column-level UNIQUE here would also bind soft-deleted rows and
+            -- block re-creating a product with the same name
+            name TEXT NOT NULL,
             duration_days INTEGER NOT NULL,
             volume_gb REAL NOT NULL,
             price REAL NOT NULL,
@@ -2937,6 +2960,8 @@ def init_database():
     for column in (
         "kind TEXT NOT NULL DEFAULT 'product'", "price_per_gb REAL", "price_per_30_days REAL",
         "price_per_day REAL", "max_volume_gb REAL", "max_days INTEGER", "extra_30d_discount_percent REAL",
+        "sort_order INTEGER",
+        "name_key TEXT",
     ):
         try:
             connection.execute(f"ALTER TABLE products ADD COLUMN {column}")
@@ -3013,6 +3038,21 @@ def init_database():
             connection.commit()
         except sqlite3.OperationalError:
             pass
+
+    connection.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_products_live_name
+        ON products(name_key) WHERE name_key IS NOT NULL
+        """
+    )
+    # backfill: every existing row gets its name as the live-name key; the delete
+    # path then rewrites it to name##id, freeing the name for reuse
+    connection.execute(
+        "UPDATE products SET name_key = name WHERE name_key IS NULL"
+    )
+    connection.execute(
+        "UPDATE products SET sort_order = 100 WHERE sort_order IS NULL"
+    )
 
     connection.execute(
         """
@@ -4761,6 +4801,7 @@ def create_product(
     volume_gb: float,
     price: float,
     category_id: int | None = None,
+    sort_order: int = 100,
 ):
     if category_id is None:
         return None
@@ -4776,16 +4817,20 @@ def create_product(
             """
             INSERT INTO products (
                 name,
+                name_key,
+                sort_order,
                 duration_days,
                 volume_gb,
                 price,
                 category_id,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name,
+                name,
+                max(0, int(sort_order)),
                 duration_days,
                 volume_gb,
                 price,
@@ -4805,6 +4850,23 @@ def create_product(
     return product_id
 
 
+def set_product_sort_order(product_id: int, value) -> None:
+    """Where the product sits in the buy list: smaller = higher. Rejected values
+    raise, so a bad form field can never silently rewrite the whole list."""
+    try:
+        order = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValueError("ترتیب نمایش باید یک عدد باشد.")
+    connection = get_db()
+    try:
+        cursor = connection.execute("UPDATE products SET sort_order=? WHERE id=?", (order, product_id))
+        connection.commit()
+        if cursor.rowcount == 0:
+            raise ValueError("چنین محصولی وجود ندارد.")
+    finally:
+        connection.close()
+
+
 def update_product(
     product_id: int,
     name: str,
@@ -4812,6 +4874,7 @@ def update_product(
     volume_gb: float,
     price: float,
     category_id: int,
+    sort_order: int | None = None,
 ) -> bool:
     """Update a panel-backed product without touching historical orders."""
     name = (name or "").strip()
@@ -4843,9 +4906,9 @@ def update_product(
             return False
         cursor = connection.execute(
             """UPDATE products
-               SET name=?, duration_days=?, volume_gb=?, price=?, category_id=?
+               SET name=?, name_key=?, duration_days=?, volume_gb=?, price=?, category_id=?, sort_order=?
                WHERE id=? AND active=1""",
-            (name, duration_days, volume_gb, price, category_id, product_id),
+            (name, name, duration_days, volume_gb, price, category_id, sort_order if sort_order is not None else 100, product_id),
         )
         connection.commit()
         return cursor.rowcount > 0
@@ -4871,7 +4934,7 @@ def get_products():
         WHERE products.active = 1
           AND categories.active = 1
           AND xui_panels.active = 1
-        ORDER BY products.id DESC
+        ORDER BY products.sort_order ASC, products.id DESC
         """
     ).fetchall()
 
@@ -7278,7 +7341,10 @@ async def product_delete_confirm_callback(callback: CallbackQuery):
         return
     product_id = int(callback.data.split(":")[1])
     connection = get_db()
-    cursor = connection.execute("UPDATE products SET active = 0, category_id = NULL WHERE id = ? AND active = 1", (product_id,))
+    cursor = connection.execute(
+        "UPDATE products SET active = 0, category_id = NULL, name_key = name || '##deleted##' || id WHERE id = ? AND active = 1",
+        (product_id,),
+    )
     connection.commit()
     connection.close()
     if cursor.rowcount == 0:
