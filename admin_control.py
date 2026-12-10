@@ -85,6 +85,14 @@ def build_service_command(service: str, action: str) -> list[str]:
 def update_env_file(path: str | Path, updates: dict[str, str]) -> None:
     """Atomically update the installer dotenv file without exposing values."""
     target = Path(path)
+    # On a fresh container deploy the .env may not exist yet; start from an
+    # empty file instead of crashing, mirroring what web_runtime_config does.
+    if not target.exists():
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        except OSError:
+            pass
     new_text = update_env_text(target.read_text(encoding="utf-8"), updates)
     tmp_path = target.with_name(target.name + ".tmp")
     with open(tmp_path, "w", encoding="utf-8") as handle:

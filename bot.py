@@ -1289,7 +1289,13 @@ async def web_gateways_card(request: Request):
         number, owner = validate_gateway_card(str(form.get("card_number") or ""), str(form.get("card_owner") or ""))
     except ValueError as error:
         return RedirectResponse("/admin?section=gateways&flash=" + quote(str(error)), status_code=303)
-    update_env_file(ENV_FILE, {"CARD_NUMBER": number, "CARD_OWNER": owner})
+    try:
+        update_env_file(ENV_FILE, {"CARD_NUMBER": number, "CARD_OWNER": owner})
+    except OSError:
+        return RedirectResponse(
+            "/admin?section=gateways&flash=" + quote("ذخیره‌سازی روی این پلتفرم ممکن نیست؛ متغیرها را از تنظیمات Railway تغییر بده."),
+            status_code=303,
+        )
     load_dotenv(ENV_FILE, override=True)
     return RedirectResponse("/admin?section=gateways&flash=" + quote("جزئیات کارت ذخیره شد."), status_code=303)
 
