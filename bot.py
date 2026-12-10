@@ -803,7 +803,8 @@ async def web_admin(request: Request):
         rows=connection.execute("select id,name,base_url,active,subscription_url,api_token,panel_type from xui_panels order by id desc").fetchall()
         body=_JINJA.from_string("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table|safe }}" + "</div>").render(table=_JINJA.from_string("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td><span class='badge info'>{{{'xui':'3x-ui','pasarguard':'PasarGuard'}.get(r['panel_type'],'3x-ui')}}</span></td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
     elif section=="products":
-        rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
+        ensure_product_columns(connection)
+        rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.sort_order asc, products.id desc").fetchall()
         rows = [dict(r) for r in rows]  # sqlite3.Row is read-only; the plan cells are added below
         for r in rows:
             r["sort_view"] = r["sort_order"] if r["sort_order"] is not None else 100
@@ -2840,6 +2841,42 @@ def save_user(user):
 # ساخت دیتابیس
 # =========================================================
 
+PRODUCT_REQUIRED_COLUMNS = (
+    ("kind", "TEXT NOT NULL DEFAULT 'product'"),
+    ("price_per_gb", "REAL"),
+    ("max_volume_gb", "REAL"),
+    ("max_days", "INTEGER"),
+    ("extra_30d_discount_percent", "REAL"),
+    ("sort_order", "INTEGER"),
+    ("name_key", "TEXT"),
+)
+
+
+def ensure_product_columns(connection) -> None:
+    """Guarantee the columns the shop pages read, whatever shape the database is.
+
+    The startup migration is best-effort (each ALTER is swallowed so one bad
+    step cannot block the boot); on a volume whose table predates a column the
+    page then died with KeyError. This adds any missing column on the spot and
+    backfills the defaults, and is cheap to call again.
+    """
+    existing = {row[1] for row in connection.execute("PRAGMA table_info(products)")}
+    for column, definition in PRODUCT_REQUIRED_COLUMNS:
+        if column in existing:
+            continue
+        try:
+            connection.execute(f"ALTER TABLE products ADD COLUMN {column} {definition}")
+            connection.commit()
+        except sqlite3.OperationalError as error:
+            print(f"schema heal: could not add {column}: {error}", flush=True)
+            continue
+        if column == "name_key":
+            connection.execute("UPDATE products SET name_key = name WHERE name_key IS NULL")
+        if column == "sort_order":
+            connection.execute("UPDATE products SET sort_order = 100 WHERE sort_order IS NULL")
+        connection.commit()
+
+
 def init_database():
     connection = get_db()
 
@@ -2968,6 +3005,8 @@ def init_database():
             connection.commit()
         except sqlite3.OperationalError:
             pass
+
+    ensure_product_columns(connection)
 
     # افزودن ستون category_id برای دیتابیس‌های قدیمی
     try:
@@ -4921,6 +4960,7 @@ def update_product(
 
 def get_products():
     connection = get_db()
+    ensure_product_columns(connection)
 
     products = connection.execute(
         """
