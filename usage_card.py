@@ -72,6 +72,7 @@ class CardSettings:
     digits: str = "fa"  # "fa" or "en"
     calendar: str = "jalali"  # "jalali" or "gregorian"
     brand_name: str = ""
+    brand_is_explicit: bool = False
     accent_color: str = ""  # optional "#RRGGBB" override
     logo_path: str | None = None
     tz_name: str = "Asia/Tehran"
@@ -887,14 +888,16 @@ def render_usage_card(
 
     # 2. Header Row: Brand Logo (right) + Optional Language Chip (left)
     header_cy = 96 * S
-    if st.show_logo:
-        logo_sz = 58 * S
-        logo_im = _load_logo(logo_sz, st.logo_path)
-        canvas.alpha_composite(logo_im, (W - margin - logo_sz, header_cy - logo_sz // 2))
-        brand_title = (st.brand_name or "").strip()
+    brand_title = (st.brand_name or "").strip()
+    if st.show_logo or brand_title:
+        brand_right_x = W - margin
+        if st.show_logo:
+            logo_sz = 58 * S
+            logo_im = _load_logo(logo_sz, st.logo_path)
+            canvas.alpha_composite(logo_im, (W - margin - logo_sz, header_cy - logo_sz // 2))
+            brand_right_x = W - margin - logo_sz - 20 * S
         if brand_title:
             brand_shaped = shape_rtl(truncate_text(brand_title, 26))
-            brand_right_x = W - margin - logo_sz - 20 * S
             brand_min_x = (margin + 180 * S) if st.show_lang_chip else (margin + 24 * S)
             brand_max_w = max(140 * S, brand_right_x - brand_min_x)
             f_brand = _fit_font(draw, brand_shaped, brand_max_w, 34, 20, bold=True, scale=S)
@@ -1277,7 +1280,7 @@ async def generate_qr_png_async(url: str) -> bytes:
 # ── DB Settings Loader ───────────────────────────────────────────────────────
 
 
-def load_card_settings_from_db(get_setting_fn, default_brand_fn) -> tuple[CardSettings, str]:
+def load_card_settings_from_db(get_setting_fn, default_brand_fn=None) -> tuple[CardSettings, str]:
     """Load CardSettings from bot_settings table and return (CardSettings, settings_version)."""
     enabled = (get_setting_fn("usage_card_enabled", "1") or "1").strip() != "0"
     notice = (get_setting_fn("usage_card_notice_text", "روزانه آپدیت می‌شود") or "").strip()
@@ -1289,7 +1292,9 @@ def load_card_settings_from_db(get_setting_fn, default_brand_fn) -> tuple[CardSe
     calendar = (get_setting_fn("usage_card_calendar", "jalali") or "jalali").strip().lower()
     if calendar not in ("jalali", "gregorian"):
         calendar = "jalali"
-    brand = (get_setting_fn("usage_card_brand_name", "") or "").strip() or default_brand_fn()
+    explicit_brand = (get_setting_fn("usage_card_brand_name", "") or "").strip()
+    fallback_brand = (default_brand_fn() or "").strip() if callable(default_brand_fn) else ""
+    brand = explicit_brand or fallback_brand
     accent = (get_setting_fn("usage_card_accent_color", "") or "").strip()
     version = (get_setting_fn("usage_card_version", "1") or "1").strip()
 
@@ -1303,6 +1308,7 @@ def load_card_settings_from_db(get_setting_fn, default_brand_fn) -> tuple[CardSe
             digits=digits,
             calendar=calendar,
             brand_name=brand,
+            brand_is_explicit=bool(explicit_brand),
             accent_color=accent,
         ),
         version,

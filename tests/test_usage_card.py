@@ -410,16 +410,18 @@ def test_generate_and_verify_sample_artifacts():
 @pytest.fixture()
 def bot_env(tmp_path, monkeypatch):
     db_path = tmp_path / "usage_card_bot.db"
-    monkeypatch.setenv("DATABASE_FILE", str(db_path))
     monkeypatch.setenv("BOT_TOKEN", "123456:TESTTOKENUSAGECARD")
     monkeypatch.setenv("ADMIN_IDS", "999001")
     monkeypatch.setenv("WEB_ADMIN_PASSWORD", "testpass")
     import bot as bot_mod
 
-    mod = importlib.reload(bot_mod)
-    mod.init_database()
-    mod.usage_card_mod.clear_usage_card_cache()
-    return mod
+    monkeypatch.setattr(bot_mod, "DATABASE_FILE", str(db_path))
+    bot_mod.init_database()
+    bot_mod.WEB_SESSIONS.clear()
+    bot_mod.usage_card_mod.clear_usage_card_cache()
+    if hasattr(bot_mod, "clear_vpn_name_cache"):
+        bot_mod.clear_vpn_name_cache()
+    return bot_mod
 
 
 def _seed_order(bot_mod, telegram_id: int = 5001, sub_url: str = "https://sub.example.com/s/abc123") -> int:

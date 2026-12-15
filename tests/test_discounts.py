@@ -25,6 +25,7 @@ import discounts
 @pytest.fixture()
 def fresh_db(tmp_path, monkeypatch):
     db_path = tmp_path / "discounts_test.db"
+    monkeypatch.setenv("WEB_ADMIN_PASSWORD", "testpass")
     monkeypatch.setattr(bot, "DATABASE_FILE", str(db_path))
     bot.init_database()
     yield str(db_path)

@@ -112,6 +112,7 @@ TEXTS: dict[str, str] = {
     "card_status_limited": "اتمام حجم",
     "card_status_disabled": "غیرفعال",
     "card_caption_header": "📊 <b>{service}</b>",
+    "card_caption_header_vpn": "📊 <b>{service}</b> | 🛡 <b>{vpn}</b>",
     "card_caption_sub": "🔗 لینک اشتراک:\n<code>{url}</code>",
     "card_caption_no_url": "🔗 لینک اشتراک برای این سرویس ثبت نشده است.",
     "card_caption_traffic": "📦 مصرف‌شده: <b>{used}</b> از <b>{total}</b> (باقی‌مانده: <b>{remaining}</b>)",

@@ -5,6 +5,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import sqlite3
 import json
+import base64
 import math
 import time
 import re
@@ -790,6 +791,8 @@ async def web_runtime_config(request: Request):
         reseller_changed = True
     if brand_name_input:
         set_bot_setting(BRAND_SETTING, brand_name_input[:BRAND_MAX_LENGTH].strip())
+        clear_vpn_name_cache()
+        usage_card_mod.clear_usage_card_cache()
     if password:
         updates["WEB_ADMIN_PASSWORD"] = password
         # Every existing session knew the old password; all of them must die.
@@ -1587,7 +1590,22 @@ async def _render_admin_section(section: str, request: Request, connection, sale
         )
         title = "کد تخفیف"
     elif section == "usage_card":
-        card_settings, _ = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+        card_settings, _ = usage_card_mod.load_card_settings_from_db(get_bot_setting)
+        detected_brand, detected_source = await detect_panel_vpn_name()
+        if not detected_brand:
+            configured_brand = (get_bot_setting(BRAND_SETTING, "") or "").strip()[:BRAND_MAX_LENGTH].strip()
+            if configured_brand and configured_brand != BRAND_DEFAULT:
+                detected_brand, detected_source = configured_brand, "web_panel"
+        if detected_source == "panel_api":
+            source_hint = f"تشخیص خودکار از API پنل: {detected_brand}"
+        elif detected_source == "subscription_page":
+            source_hint = f"تشخیص خودکار از صفحه اشتراک: {detected_brand}"
+        elif detected_source == "panel_name":
+            source_hint = f"تشخیص خودکار از نام پنل: {detected_brand}"
+        elif detected_source == "web_panel":
+            source_hint = f"از نام برند وب‌پنل: {detected_brand}"
+        else:
+            source_hint = "هنوز پنل یا نام برندی ثبت نشده است؛ در صورت خالی‌بودن، نام از پنل تشخیص داده می‌شود."
         preview_ts = int(time.time())
         body = _JINJA.from_string("""
 <div class='card'>
@@ -1611,8 +1629,9 @@ async def _render_admin_section(section: str, request: Request, connection, sale
         <input name='notice_text' id='uc_notice_text' maxlength='90' value='{{ s.notice_text }}' placeholder='مثلاً: روزانه آپدیت می‌شود'>
       </div>
       <div class='field'>
-        <label>نام برند در کارت (خالی = نام برند پیش‌فرض ربات)</label>
-        <input name='brand_name' id='uc_brand_name' maxlength='40' value='{{ s.brand_name }}' placeholder='{{ default_brand }}'>
+        <label>نام برند در کارت (خالی = تشخیص خودکار از پنل)</label>
+        <input name='brand_name' id='uc_brand_name' maxlength='40' value='{{ brand_input }}' placeholder='{{ default_brand }}'>
+        <div class='hint'>{{ source_hint }}</div>
       </div>
       <div class='field'>
         <label>نمایش لوگو در هدر</label>
@@ -1670,7 +1689,9 @@ function ucRefreshPreview(){
 </script>
 """).render(
             s=card_settings,
-            default_brand=brand_name(),
+            brand_input=(get_bot_setting("usage_card_brand_name", "") or "").strip(),
+            default_brand=detected_brand or "تشخیص خودکار از پنل",
+            source_hint=source_hint,
             preview_ts=preview_ts,
         )
         title = "کارت مصرف"
@@ -2019,6 +2040,7 @@ async def web_usage_card_save(request: Request):
     set_bot_setting("usage_card_calendar", calendar)
     set_bot_setting("usage_card_accent_color", accent)
     set_bot_setting("usage_card_version", str(int(time.time() * 1000)))
+    clear_vpn_name_cache()
     usage_card_mod.clear_usage_card_cache()
     return RedirectResponse(
         f"/admin?section=usage_card&flash={quote('✅ تنظیمات کارت مصرف ذخیره شد.')}",
@@ -2031,17 +2053,25 @@ async def web_usage_card_preview(request: Request):
     if not web_guard(request):
         return Response(status_code=403)
     qp = request.query_params
-    base_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+    base_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting)
+    detected_brand, _ = await detect_panel_vpn_name()
+    configured_brand = (get_bot_setting(BRAND_SETTING, "") or "").strip()[:BRAND_MAX_LENGTH].strip()
+    fallback_brand = detected_brand or (configured_brand if configured_brand and configured_brand != BRAND_DEFAULT else "")
     q_notice = qp.get("notice_text")
     q_brand = qp.get("brand_name")
     q_digits = qp.get("digits")
     q_cal = qp.get("calendar")
     q_accent = qp.get("accent_color")
     eff_digits = q_digits if q_digits in ("fa", "en") else base_settings.digits
+    if q_brand is not None:
+        preview_brand = q_brand.strip()[:40] or fallback_brand
+    else:
+        preview_brand = base_settings.brand_name if base_settings.brand_is_explicit else fallback_brand
     preview_settings = usage_card_mod.CardSettings(
         enabled=True,
         notice_text=(q_notice if q_notice is not None else base_settings.notice_text)[:90],
-        brand_name=(q_brand if q_brand is not None else base_settings.brand_name)[:40],
+        brand_name=preview_brand,
+        brand_is_explicit=bool(q_brand and q_brand.strip()) if q_brand is not None else base_settings.brand_is_explicit,
         show_logo=(qp.get("show_logo") != "0") if "show_logo" in qp else base_settings.show_logo,
         show_lang_chip=(qp.get("show_lang_chip") == "1") if "show_lang_chip" in qp else base_settings.show_lang_chip,
         digits=eff_digits,
@@ -2090,6 +2120,7 @@ async def web_panel_create(request: Request):
         create_xui_panel(name, base_url, api_token, subscription_url or None, panel_type=panel_type)
     except sqlite3.IntegrityError:
         return web_render("panels", "افزودن پنل", "<div class='card'>پنلی با این نام قبلاً ثبت شده است.</div>", request)
+    clear_vpn_name_cache(); usage_card_mod.clear_usage_card_cache()
     return RedirectResponse("/admin?section=panels",status_code=303)
 
 @app.get("/admin/panel/{panel_id}/edit", response_class=HTMLResponse)
@@ -2110,7 +2141,7 @@ async def web_panel_edit_save(panel_id: int, request: Request):
     sub = sub or None
     if token: con.execute("update xui_panels set name=?,base_url=?,subscription_url=?,api_token=?,active=? where id=?", (name,normalize_xui_base_url(base_url),sub,token,active,panel_id))
     else: con.execute("update xui_panels set name=?,base_url=?,subscription_url=?,active=? where id=?", (name,normalize_xui_base_url(base_url),sub,active,panel_id))
-    con.commit(); con.close(); return RedirectResponse("/admin?section=panels", status_code=303)
+    con.commit(); con.close(); clear_vpn_name_cache(); usage_card_mod.clear_usage_card_cache(); return RedirectResponse("/admin?section=panels", status_code=303)
 
 @app.get("/admin/panel/{panel_id}", response_class=HTMLResponse)
 async def web_panel_detail(panel_id: int, request: Request):
@@ -2205,6 +2236,7 @@ async def web_panel_delete_route(panel_id: int, request: Request):
         con.execute("delete from xui_panels where id=?", (panel_id,))
         con.commit()
     con.close()
+    clear_vpn_name_cache(); usage_card_mod.clear_usage_card_cache()
     return RedirectResponse("/admin?section=panels", status_code=303)
 
 
@@ -3458,6 +3490,29 @@ class XUIClient:
     async def delete_client(self, email: str):
         return await self._request("POST", f"clients/del/{quote(email, safe='')}?keepTraffic=0")
 
+    async def get_vpn_name(self) -> str | None:
+        """Read the VPN/subscription title configured on the 3x-ui panel."""
+        data = None
+        for path in ("setting/all", "../setting/all"):
+            try:
+                data = await self._request("POST", path)
+                break
+            except XUIError as error:
+                if "HTTP 404" in str(error) or "HTTP 405" in str(error):
+                    continue
+                return None
+            except Exception:
+                return None
+        if not isinstance(data, dict):
+            return None
+        obj = data.get("obj")
+        if isinstance(obj, dict):
+            for key in ("subTitle", "title", "brandName", "webTitle"):
+                cleaned = _clean_vpn_name(obj.get(key))
+                if cleaned:
+                    return cleaned
+        return None
+
 
 PANEL_TYPES = {"xui": "3x-ui", "pasarguard": "PasarGuard"}
 
@@ -3678,12 +3733,352 @@ class PasarGuardClient:
             raise XUIError("پاسخ معتبری از پنل دریافت نشد.")
         return data
 
+    async def get_vpn_name(self) -> str | None:
+        """Read profile_title / brand title configured on the PasarGuard panel."""
+        try:
+            data = await self._request("GET", "admin")
+        except Exception:
+            return None
+        if isinstance(data, dict):
+            for key in ("profile_title", "brand_title", "title", "site_name", "name"):
+                cleaned = _clean_vpn_name(data.get(key))
+                if cleaned:
+                    return cleaned
+        return None
+
 
 def _subscription_token(url) -> str | None:
     if not url:
         return None
     path = urlsplit(str(url)).path.rstrip("/")
     return path.rsplit("/", 1)[-1] or None
+
+
+_VPN_NAME_CACHE: dict[str, tuple[float, str | None]] = {}
+_VPN_NAME_TTL_SECONDS = 300.0
+_VPN_NAME_SUB_TTL_SECONDS = 600.0
+_GENERIC_VPN_TITLES = {
+    "subscription",
+    "sub",
+    "vpn",
+    "panel",
+    "login",
+    "sign in",
+    "admin",
+    "dashboard",
+    "error",
+    "not found",
+    "404",
+    "404 not found",
+    "403 forbidden",
+    "500 internal server error",
+    "502 bad gateway",
+    "503 service unavailable",
+    "pasarguard",
+    "pasar guard",
+    "3x-ui",
+    "x-ui",
+    "sanaei",
+    "marzban",
+    "v2ray",
+    "xray",
+    "index",
+    "home",
+    "page",
+    "loading",
+    "redirecting",
+    "access denied",
+    "forbidden",
+    "unauthorized",
+    "bad gateway",
+    "service unavailable",
+    "ربات",
+}
+_VPN_TITLE_SPLIT_RE = re.compile(r"\s*(?::|：|\||—|–| - )\s*")
+_HTML_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_HTML_META_NAME_RE = re.compile(
+    r"<meta\b[^>]*\b(?:name|property)\s*=\s*['\"]([^'\"]+)['\"][^>]*\bcontent\s*=\s*['\"]([^'\"]+)['\"][^>]*>",
+    re.IGNORECASE,
+)
+_HTML_META_CONTENT_FIRST_RE = re.compile(
+    r"<meta\b[^>]*\bcontent\s*=\s*['\"]([^'\"]+)['\"][^>]*\b(?:name|property)\s*=\s*['\"]([^'\"]+)['\"][^>]*>",
+    re.IGNORECASE,
+)
+_HTML_META_VPN_KEYS = {"application-name", "og:site_name", "og:title", "apple-mobile-web-app-title"}
+_HTML_H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
+
+
+def clear_vpn_name_cache() -> None:
+    _VPN_NAME_CACHE.clear()
+
+
+def _clean_vpn_name(value, *, strip_suffix: bool = False) -> str | None:
+    if value is None:
+        return None
+    text = html.unescape(str(value))
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" \t\r\n-–—|:：·•")
+    if not text or len(text) > 64:
+        return None
+    if strip_suffix:
+        parts = [p.strip(" -–—|:：·•") for p in _VPN_TITLE_SPLIT_RE.split(text) if p.strip(" -–—|:：·•")]
+        if parts:
+            text = parts[0]
+    low = text.lower()
+    if low in _GENERIC_VPN_TITLES or low in BRAND_DEFAULT.lower() or low == "lite" or low == "lite bot":
+        return None
+    if low.isdigit() or re.fullmatch(r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/.*)?", low):
+        return None
+    if re.fullmatch(r"(?:error|http)\s*\d{3}.*", low):
+        return None
+    return text
+
+
+def extract_vpn_name_from_headers(headers) -> str | None:
+    """Extract VPN/brand name from HTTP Profile-Title / X-Profile-Title headers."""
+    if not headers:
+        return None
+    items = headers.items() if hasattr(headers, "items") else list(headers)
+    for k, v in items:
+        key = str(k or "").strip().lower()
+        if key not in ("profile-title", "x-profile-title", "x-brand-name"):
+            continue
+        raw = str(v or "").strip()
+        if not raw:
+            continue
+        if raw.lower().startswith("base64:"):
+            payload = raw[7:].strip()
+            try:
+                padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
+                decoded = base64.b64decode(padded).decode("utf-8", errors="ignore")
+                cleaned = _clean_vpn_name(decoded)
+                if cleaned:
+                    return cleaned
+            except Exception:
+                continue
+        cleaned = _clean_vpn_name(raw)
+        if cleaned:
+            return cleaned
+    return None
+
+
+def extract_vpn_name_from_html(raw_html: str) -> str | None:
+    """Extract VPN name from a web subscription page (<title>, meta tags, or <h1>)."""
+    if not raw_html or not isinstance(raw_html, str):
+        return None
+    m = _HTML_TITLE_RE.search(raw_html)
+    if m:
+        cleaned = _clean_vpn_name(m.group(1), strip_suffix=True)
+        if cleaned:
+            return cleaned
+    for rx, key_grp, val_grp in ((_HTML_META_NAME_RE, 1, 2), (_HTML_META_CONTENT_FIRST_RE, 2, 1)):
+        for match in rx.finditer(raw_html):
+            meta_key = match.group(key_grp).strip().lower()
+            if meta_key in _HTML_META_VPN_KEYS:
+                cleaned = _clean_vpn_name(match.group(val_grp), strip_suffix=True)
+                if cleaned:
+                    return cleaned
+    h1 = _HTML_H1_RE.search(raw_html)
+    if h1:
+        h1_text = re.sub(r"<[^>]+>", " ", h1.group(1))
+        cleaned = _clean_vpn_name(h1_text, strip_suffix=True)
+        if cleaned:
+            return cleaned
+    return None
+
+
+async def detect_vpn_name_from_subscription(
+    sub_url: str,
+    *,
+    transport=None,
+    use_cache: bool = True,
+) -> str | None:
+    """Fetch a subscription web page (read-only GET) and detect its VPN name."""
+    clean_url = (sub_url or "").strip()
+    if not clean_url.startswith(("http://", "https://")):
+        return None
+    cache_key = f"sub:{clean_url}"
+    now_m = time.monotonic()
+    if use_cache and cache_key in _VPN_NAME_CACHE:
+        exp, val = _VPN_NAME_CACHE[cache_key]
+        if now_m < exp:
+            return val
+    detected: str | None = None
+    try:
+        client = _shared_http_client(transport)
+        resp = await client.get(
+            clean_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; SubscriptionCard/1.0)",
+                "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            },
+            timeout=httpx.Timeout(3.0, connect=2.0),
+            follow_redirects=True,
+        )
+        if resp.status_code == 200:
+            detected = extract_vpn_name_from_headers(resp.headers)
+            if not detected:
+                ctype = (resp.headers.get("content-type") or "").lower()
+                is_non_html = bool(ctype) and not any(tok in ctype for tok in ("html", "xml", "text/plain"))
+                if not is_non_html:
+                    detected = extract_vpn_name_from_html(resp.text[:65536])
+    except Exception:
+        detected = None
+    if use_cache:
+        _VPN_NAME_CACHE[cache_key] = (now_m + _VPN_NAME_SUB_TTL_SECONDS, detected)
+    return detected
+
+
+async def _resolve_explicit_bot_card_brand(get_setting_fn=None) -> tuple[str | None, str | None]:
+    getter = get_setting_fn or get_bot_setting
+    explicit_card = _clean_vpn_name(getter("usage_card_brand_name", ""))
+    if explicit_card:
+        return explicit_card, "usage_card_setting"
+    web_brand = _clean_vpn_name(getter(BRAND_SETTING, ""))
+    if web_brand:
+        return web_brand, "web_panel_setting"
+    return None, None
+
+
+async def resolve_card_vpn_name(
+    order=None,
+    *,
+    client=None,
+    sub_url: str | None = None,
+    get_setting_fn=None,
+    transport=None,
+    probe_sub: bool = True,
+    use_cache: bool = True,
+) -> tuple[str, str]:
+    """Detect the VPN name for a usage card without ever using a default or first panel name.
+
+    Precedence:
+    1. Explicit card/web-panel brand override set by admin in bot web panel
+    2. Live panel API title (PasarGuard /api/admin profile_title, 3x-ui subTitle)
+    3. Order's subscription web page (<title> / Profile-Title header)
+    4. Panel's sample subscription web page (3x-ui panels)
+    5. Order's own panel display name in xui_panels (never the first panel)
+    6. Empty string "" (never "ربات" or "Lite")
+    """
+    explicit, source = await _resolve_explicit_bot_card_brand(get_setting_fn)
+    if explicit:
+        return explicit, source or "usage_card_setting"
+
+    panel_base = ""
+    panel_type = ""
+    panel_name = ""
+    panel_sub = ""
+    panel_token = ""
+    if order is not None:
+        try:
+            panel_base = normalize_xui_base_url(order["base_url"] or "") if order["base_url"] else ""
+            panel_type = panel_type_of(order)
+            panel_name = _clean_vpn_name(order["panel_name"]) or ""
+            panel_sub = str(order["subscription_url"] or "").strip()
+            panel_token = str(order["api_token"] or "")
+        except (KeyError, IndexError, TypeError):
+            pass
+
+    # 2. Live panel API title (cached per panel URL)
+    api_cache_key = f"api:{panel_type}:{panel_base}:{panel_token[-6:]}"
+    now_m = time.monotonic()
+    if panel_base and client is not None and hasattr(client, "get_vpn_name"):
+        cached_entry = _VPN_NAME_CACHE.get(api_cache_key) if use_cache else None
+        if cached_entry is not None and now_m < cached_entry[0]:
+            api_title = cached_entry[1]
+        else:
+            try:
+                api_title = _clean_vpn_name(await client.get_vpn_name())
+            except Exception:
+                api_title = None
+            if use_cache:
+                _VPN_NAME_CACHE[api_cache_key] = (now_m + _VPN_NAME_TTL_SECONDS, api_title)
+        if api_title:
+            return api_title, "panel_api"
+
+    # 3. Order's subscription web page
+    clean_sub = (sub_url or "").strip()
+    if probe_sub and clean_sub.startswith(("http://", "https://")):
+        sub_title = await detect_vpn_name_from_subscription(clean_sub, transport=transport, use_cache=use_cache)
+        if sub_title:
+            return sub_title, "subscription_page"
+
+    # 4. Panel's sample subscription page (3x-ui)
+    if probe_sub and panel_type == "xui" and panel_sub.startswith(("http://", "https://")):
+        tpl_sub = panel_sub.replace("{sub_id}", "sample")
+        sub_title = await detect_vpn_name_from_subscription(tpl_sub, transport=transport, use_cache=use_cache)
+        if sub_title:
+            return sub_title, "subscription_page"
+
+    # 5. Order's own panel display name (never another/first panel)
+    if panel_name:
+        return panel_name, "panel_name"
+
+    return "", ""
+
+
+async def detect_panel_vpn_name(
+    *,
+    get_setting_fn=None,
+    transport=None,
+    probe_sub: bool = True,
+    use_cache: bool = True,
+) -> tuple[str, str]:
+    """Detect the VPN name from configured web panels (for admin preview/settings)."""
+    explicit, source = await _resolve_explicit_bot_card_brand(get_setting_fn)
+    if explicit:
+        return explicit, source or "usage_card_setting"
+
+    con = get_db()
+    try:
+        panels = con.execute(
+            "SELECT id, name, base_url, api_token, panel_type, subscription_url "
+            "FROM xui_panels WHERE active = 1 ORDER BY id ASC"
+        ).fetchall()
+    finally:
+        con.close()
+    if not panels:
+        return "", ""
+
+    # Pass 1: Prefer an actual VPN title reported by any active panel's API
+    for p in panels:
+        if not p["base_url"] or not p["api_token"]:
+            continue
+        try:
+            detected, src = await resolve_card_vpn_name(
+                p,
+                client=panel_client(p, transport=transport),
+                sub_url="",
+                get_setting_fn=get_setting_fn,
+                transport=transport,
+                probe_sub=False,
+                use_cache=use_cache,
+            )
+            if detected and src == "panel_api":
+                return detected, src
+        except Exception:
+            continue
+
+    # Pass 2: Try detecting from any active panel's subscription web page
+    if probe_sub:
+        for p in panels:
+            sub = str(p["subscription_url"] or "").strip()
+            if sub.startswith(("http://", "https://")):
+                detected = await detect_vpn_name_from_subscription(
+                    sub.replace("{sub_id}", "sample"),
+                    transport=transport,
+                    use_cache=use_cache,
+                )
+                if detected:
+                    return detected, "subscription_page"
+
+    # Pass 3: If exactly one active panel exists, use its configured panel name
+    if len(panels) == 1:
+        single_name = _clean_vpn_name(panels[0]["name"])
+        if single_name:
+            return single_name, "panel_name"
+
+    return "", ""
 
 
 class PanelError(XUIError):
@@ -12315,7 +12710,7 @@ def _load_order_usage_row(order_id: int, telegram_id: int):
             """
             SELECT orders.*, products.name AS product_name, products.category_id,
                    xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
-                   xui_panels.subscription_url
+                   xui_panels.subscription_url, xui_panels.name AS panel_name
             FROM orders JOIN products ON products.id = orders.product_id
             LEFT JOIN categories ON categories.id = products.category_id
             LEFT JOIN xui_panels ON xui_panels.id = categories.panel_id
@@ -12392,7 +12787,12 @@ def _usage_card_caption(order, traffic: dict, sub_url: str, settings: usage_card
         digits=settings.digits,
         tz_name=settings.tz_name,
     )
-    lines = [tr("card_caption_header", service=html.escape(str(order["product_name"] or "")))]
+    svc_escaped = html.escape(str(order["product_name"] or ""))
+    vpn_clean = (settings.brand_name or "").strip()
+    if vpn_clean and vpn_clean != svc_escaped:
+        lines = [tr("card_caption_header_vpn", service=svc_escaped, vpn=html.escape(vpn_clean))]
+    else:
+        lines = [tr("card_caption_header", service=svc_escaped)]
     if sub_url:
         lines.append(tr("card_caption_sub", url=html.escape(sub_url)))
     else:
@@ -12413,6 +12813,31 @@ def _usage_card_caption(order, traffic: dict, sub_url: str, settings: usage_card
     return "\n".join(lines)
 
 
+async def _load_card_settings_for_order(
+    order,
+    *,
+    client=None,
+    sub_url: str = "",
+    use_cache: bool = True,
+) -> tuple[usage_card_mod.CardSettings, str]:
+    card_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting)
+    if not card_settings.brand_is_explicit:
+        try:
+            detected_vpn, _ = await resolve_card_vpn_name(
+                order,
+                client=client,
+                sub_url=sub_url,
+                probe_sub=bool(sub_url),
+                use_cache=use_cache,
+            )
+            card_settings.brand_name = detected_vpn
+        except Exception as error:
+            logger.warning("VPN name detection failed for order %s: %s", order["id"], error)
+            panel_fallback = _clean_vpn_name(order["panel_name"]) if order else None
+            card_settings.brand_name = panel_fallback or ""
+    return card_settings, settings_ver
+
+
 @dp.callback_query(F.data.startswith("subscription_traffic:"))
 async def subscription_traffic_callback(callback: CallbackQuery):
     try:
@@ -12427,8 +12852,9 @@ async def subscription_traffic_callback(callback: CallbackQuery):
     if not order["xui_email"] or not order["category_id"] or not order["base_url"]:
         await callback.answer("برای این اشتراک اطلاعات مصرف پنل در دسترس نیست.", show_alert=True)
         return
+    client = panel_client(order)
     try:
-        traffic = await panel_client(order).get_traffic(order["xui_email"])
+        traffic = await client.get_traffic(order["xui_email"])
     except XUIError as error:
         await callback.answer(str(error), show_alert=True)
         return
@@ -12438,7 +12864,7 @@ async def subscription_traffic_callback(callback: CallbackQuery):
         return
 
     sub_url = str(order["subscription_url"] or order["delivered_config"] or "").strip()
-    card_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+    card_settings, settings_ver = await _load_card_settings_for_order(order, client=client, sub_url=sub_url)
     markup = _usage_card_keyboard(order_id, sub_url)
 
     if not card_settings.enabled:
@@ -12492,8 +12918,9 @@ async def subscription_refresh_callback(callback: CallbackQuery):
     if not order["xui_email"] or not order["category_id"] or not order["base_url"]:
         await callback.answer("برای این اشتراک اطلاعات مصرف پنل در دسترس نیست.", show_alert=True)
         return
+    client = panel_client(order)
     try:
-        traffic = await panel_client(order).get_traffic(order["xui_email"])
+        traffic = await client.get_traffic(order["xui_email"])
     except XUIError as error:
         await callback.answer(str(error), show_alert=True)
         return
@@ -12503,7 +12930,9 @@ async def subscription_refresh_callback(callback: CallbackQuery):
         return
 
     sub_url = str(order["subscription_url"] or order["delivered_config"] or "").strip()
-    card_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+    card_settings, settings_ver = await _load_card_settings_for_order(
+        order, client=client, sub_url=sub_url, use_cache=False
+    )
     markup = _usage_card_keyboard(order_id, sub_url)
     caption = _usage_card_caption(order, traffic, sub_url, card_settings)
 
