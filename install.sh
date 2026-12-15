@@ -123,12 +123,15 @@ mkdir -p "$INSTALL_DIR"
 
 # Copy application files, while never overwriting an existing database or .env.
 echo "[2/7] Copying application files to $INSTALL_DIR..."
-mkdir -p "$INSTALL_DIR/tests"
-for item in bot.py admin_control.py litebot-menu.sh requirements.txt .env.example README.md logo.svg tests/test_admin_control.py tests/test_terminal_menu.py tests/test_product_edit.py tests/test_product_config_layout.py; do
+mkdir -p "$INSTALL_DIR/tests" "$INSTALL_DIR/fonts"
+for item in bot.py admin_control.py texts.py membership.py discounts.py usage_card.py litebot-menu.sh requirements.txt .env.example README.md logo.svg tests/test_admin_control.py tests/test_terminal_menu.py tests/test_product_edit.py tests/test_product_config_layout.py; do
     if [[ -f "$SOURCE_DIR/$item" ]]; then
         cp -f "$SOURCE_DIR/$item" "$INSTALL_DIR/$item"
     fi
 done
+if [[ -d "$SOURCE_DIR/fonts" ]]; then
+    cp -f "$SOURCE_DIR/fonts/"* "$INSTALL_DIR/fonts/" 2>/dev/null || true
+fi
 if [[ ! -f "$INSTALL_DIR/.env" && -f "$SOURCE_DIR/.env" ]]; then
     cp -f "$SOURCE_DIR/.env" "$INSTALL_DIR/.env"
 fi
