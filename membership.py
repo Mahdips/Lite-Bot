@@ -231,6 +231,8 @@ def resolve_message_action(text: str | None) -> str:
     t_val = (text or "").strip()
     if "خرید اشتراک" in t_val:
         return "buy"
+    if "کد تخفیف" in t_val:
+        return "discount"
     if "اشتراک" in t_val and "من" in t_val:
         return "subs"
     if "تست رایگان" in t_val:

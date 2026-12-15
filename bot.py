@@ -61,6 +61,7 @@ from admin_control import (
 )
 from texts import TEXTS as CENTRAL_TEXTS, t as tr
 import membership as membership_mod
+import discounts as discounts_mod
 from membership import (
     SETTING_ENABLED as MEMBERSHIP_ENABLED_KEY,
     SETTING_CACHE_TTL as MEMBERSHIP_CACHE_TTL_KEY,
@@ -297,6 +298,7 @@ WEB_NAV = [
     ("dashboard", "نمای کلی", "🏠"),
     ("runtime", "تنظیمات", "⚙️"),
     ("channels", "عضویت اجباری", "📢"),
+    ("discounts", "کد تخفیف", "🏷"),
     ("gateways", "درگاه پرداخت", "💳"),
     ("backups", "بک‌آپ", "💾"),
     ("panels", "پنل‌ها", "🌐"),
@@ -973,6 +975,230 @@ async def web_admin(request: Request):
         layout=get_home_layout()
         rows=home_layout_rows(layout)
         body=_JINJA.from_string("""<div class='card'><h2>چیدمان دکمه‌های ربات</h2><p class='muted'>هر ردیف را جداگانه می‌بینی. دکمه‌ها را بکش و دقیقاً در جای دلخواه همان ردیف یا بین ردیف‌ها رها کن.</p><form method='post' action='/admin/home-layout' onsubmit="document.getElementById('rows').value=[...document.querySelectorAll('.layout-row')].map(function(row){return [...row.querySelectorAll('.layout-btn')].map(function(x){return x.dataset.key}).join(',')}).filter(Boolean).join('|')"><div id='layout' class='layout-list'>{% for row in rows %}<div class='layout-row' data-row><div class='row-label'>ردیف {{loop.index}}</div>{% for key in row %}<button type='button' class='layout-btn' draggable='true' data-key='{{key}}'>{{labels[key]}} <span class='handle'>↕</span></button>{% endfor %}</div>{% endfor %}</div><input type='hidden' id='rows' name='rows'><div class='field' style='max-width:220px'><label>تعداد ستون پیش‌فرض</label><select name='columns'><option value='1' {% if columns==1 %}selected{% endif %}>۱</option><option value='2' {% if columns==2 %}selected{% endif %}>۲</option><option value='3' {% if columns==3 %}selected{% endif %}>۳</option></select></div><div class='form-actions' style='margin-top:14px'><button class='btn'>ذخیره جایگذاری</button></div></form></div>""").render(rows=rows, labels=HOME_BUTTONS, columns=layout['columns']); title="جایگذاری دکمه‌های Bot"
+    elif section == "discounts":
+        filter_status = (request.query_params.get("status") or "all").strip().lower()
+        if filter_status not in ("all", "active", "inactive", "expired", "scheduled", "exhausted"):
+            filter_status = "all"
+        search_q = (request.query_params.get("q") or "").strip()[:60]
+        sort_by = (request.query_params.get("sort") or "newest").strip().lower()
+        if sort_by not in ("newest", "most_used", "expiring_soon", "oldest"):
+            sort_by = "newest"
+        stats_d = discounts_mod.get_discount_summary_stats(get_db)
+        codes = discounts_mod.list_discount_codes(
+            get_db,
+            filter_status=filter_status,
+            search=search_q,
+            sort_by=sort_by,
+            calendar="jalali",
+        )
+        prod_rows = connection.execute(
+            "SELECT id, name FROM products WHERE category_id IS NOT NULL ORDER BY sort_order ASC, id DESC"
+        ).fetchall()
+        all_products = [{"id": r["id"], "name": r["name"]} for r in prod_rows]
+        prod_map = {p["id"]: p["name"] for p in all_products}
+        for c in codes:
+            c["allowed_names"] = [prod_map.get(pid, f"#{pid}") for pid in c.get("allowed_ids_list", [])]
+        body = _JINJA.from_string("""
+<div class='card'>
+  <div class='section-head'>
+    <div>
+      <h2>🏷 مدیریت کدهای تخفیف</h2>
+      <p class='muted'>کد تخفیف درصدی یا مبلغ ثابت بسازید، به‌صورت دسته‌ای تولید کنید و آمار مصرف را ببینید. مصرف کد فقط پس از تأیید پرداخت نهایی می‌شود و در لغو/رد/انقضا خودکار آزاد می‌گردد.</p>
+    </div>
+    <div class='actions'>
+      <a class='btn secondary' href='/admin/discounts/export?status={{ filter_status }}&q={{ search_q }}'>⬇️ خروجی CSV</a>
+    </div>
+  </div>
+  <div class='grid' style='margin-top:14px'>
+    <div class='stat'><div class='ic'>🏷</div><small>کل کدها</small><b>{{ stats.total_codes }}</b></div>
+    <div class='stat'><div class='ic'>✅</div><small>کدهای فعال</small><b>{{ stats.active_codes }}</b></div>
+    <div class='stat'><div class='ic'>🧾</div><small>کل مصرف‌شده</small><b>{{ stats.total_redemptions }}</b></div>
+    <div class='stat'><div class='ic'>💰</div><small>مجموع تخفیف</small><b>{{ "{:,.0f}".format(stats.total_discount_given) }} تومان</b></div>
+  </div>
+</div>
+
+<div class='card'>
+  <h2>➕ ساخت کد تخفیف جدید</h2>
+  <form method='post' action='/admin/discounts/create' class='form-grid'>
+    <div class='field'>
+      <label>نوع ساخت</label>
+      <select name='mode' id='dc_mode'>
+        <option value='single'>کد تکی (دستی یا تصادفی)</option>
+        <option value='batch'>تولید دسته‌ای (N کد یکتا با پیشوند)</option>
+      </select>
+    </div>
+    <div class='field' id='dc_code_box'>
+      <label>کد تخفیف (خالی بگذارید تا تصادفی ساخته شود)</label>
+      <input name='code' dir='ltr' maxlength='40' placeholder='مثلاً WELCOME20 یا خالی'>
+    </div>
+    <div class='field' id='dc_prefix_box' style='display:none'>
+      <label>پیشوند کدهای دسته‌ای (اختیاری)</label>
+      <input name='prefix' dir='ltr' maxlength='16' placeholder='مثلاً NOROOZ یا VIP'>
+    </div>
+    <div class='field' id='dc_count_box' style='display:none'>
+      <label>تعداد کد (۱ تا ۲۰۰)</label>
+      <input name='batch_count' type='number' min='1' max='200' value='10'>
+    </div>
+    <div class='field'>
+      <label>نوع تخفیف</label>
+      <select name='discount_type'>
+        <option value='percent'>درصدی (٪)</option>
+        <option value='fixed'>مبلغ ثابت (تومان)</option>
+      </select>
+    </div>
+    <div class='field'>
+      <label>مقدار تخفیف</label>
+      <input name='discount_value' type='number' step='any' min='1' required placeholder='مثلاً 20 یا 50000'>
+    </div>
+    <div class='field'>
+      <label>سقف مبلغ تخفیف (برای درصدی، اختیاری)</label>
+      <input name='max_discount_amount' type='number' step='any' min='0' placeholder='مثلاً 100000'>
+    </div>
+    <div class='field'>
+      <label>حداقل مبلغ سفارش (تومان، اختیاری)</label>
+      <input name='min_order_amount' type='number' step='any' min='0' value='0'>
+    </div>
+    <div class='field'>
+      <label>سقف استفاده کل (اختیاری = نامحدود)</label>
+      <input name='usage_limit_total' type='number' min='1' placeholder='مثلاً 100'>
+    </div>
+    <div class='field'>
+      <label>سقف استفاده هر کاربر (اختیاری = نامحدود)</label>
+      <input name='usage_limit_per_user' type='number' min='1' value='1'>
+    </div>
+    <div class='field'>
+      <label>تاریخ و ساعت شروع (شمسی یا میلادی، اختیاری)</label>
+      <input name='starts_at' dir='ltr' placeholder='1405-09-25 00:00 یا 2026-12-20'>
+    </div>
+    <div class='field'>
+      <label>تاریخ و ساعت انقضا (شمسی یا میلادی، اختیاری)</label>
+      <input name='expires_at' dir='ltr' placeholder='1405-12-29 23:59 یا 2027-03-20'>
+    </div>
+    <div class='field'>
+      <label>محدود به محصولات خاص (اختیاری = همه محصولات)</label>
+      <select name='allowed_product_ids' multiple size='4'>
+        {% for p in all_products %}
+        <option value='{{ p.id }}'>#{{ p.id }} — {{ p.name }}</option>
+        {% endfor %}
+      </select>
+      <div class='hint'>با نگه‌داشتن Ctrl/Cmd چند محصول انتخاب کنید. اگر هیچ‌کدام انتخاب نشود برای همه محصولات است.</div>
+    </div>
+    <div class='field'>
+      <label>محدودیت کاربر</label>
+      <label class='switch-row'><input type='checkbox' name='new_users_only' value='1'><span>فقط اولین خرید (کاربران جدید)</span></label>
+      <label class='switch-row' style='margin-top:6px'><input type='checkbox' name='active' value='1' checked><span>فعال باشد</span></label>
+    </div>
+    <div class='field' style='grid-column:1/-1'>
+      <label>یادداشت داخلی ادمین (اختیاری)</label>
+      <input name='note' maxlength='250' placeholder='مثلاً کمپین افتتاحیه کانال'>
+    </div>
+    <div class='form-actions'>
+      <button class='btn primary'>ساخت کد تخفیف</button>
+    </div>
+  </form>
+</div>
+
+<div class='card'>
+  <div class='section-head'>
+    <h2>فهرست کدهای تخفیف ({{ codes|length }})</h2>
+    <form method='get' action='/admin' class='inline-bar'>
+      <input type='hidden' name='section' value='discounts'>
+      <input name='q' value='{{ search_q }}' placeholder='جستجو کد یا یادداشت...' style='max-width:200px'>
+      <select name='status'>
+        <option value='all' {% if filter_status=='all' %}selected{% endif %}>همه وضعیت‌ها</option>
+        <option value='active' {% if filter_status=='active' %}selected{% endif %}>فعال</option>
+        <option value='inactive' {% if filter_status=='inactive' %}selected{% endif %}>غیرفعال</option>
+        <option value='scheduled' {% if filter_status=='scheduled' %}selected{% endif %}>زمان‌بندی‌شده</option>
+        <option value='expired' {% if filter_status=='expired' %}selected{% endif %}>منقضی</option>
+        <option value='exhausted' {% if filter_status=='exhausted' %}selected{% endif %}>تکمیل‌شده</option>
+      </select>
+      <select name='sort'>
+        <option value='newest' {% if sort_by=='newest' %}selected{% endif %}>جدیدترین</option>
+        <option value='most_used' {% if sort_by=='most_used' %}selected{% endif %}>پرمصرف‌ترین</option>
+        <option value='expiring_soon' {% if sort_by=='expiring_soon' %}selected{% endif %}>نزدیک‌ترین انقضا</option>
+      </select>
+      <button class='btn secondary'>اعمال فیلتر</button>
+    </form>
+  </div>
+  {% if codes %}
+  <div class='table-wrap'>
+    <table>
+      <tr>
+        <th>کد</th>
+        <th>تخفیف</th>
+        <th>استفاده / سقف</th>
+        <th>محدودیت‌ها</th>
+        <th>اعتبار</th>
+        <th>وضعیت</th>
+        <th>عملیات</th>
+      </tr>
+      {% for c in codes %}
+      <tr>
+        <td>
+          <code dir='ltr'><strong>{{ c.code }}</strong></code>
+          {% if c.note %}<div class='muted' style='font-size:12px'>{{ c.note }}</div>{% endif %}
+        </td>
+        <td>
+          {% if c.discount_type == 'percent' %}
+            <span class='badge info'>{{ c.discount_value|round(2) }}٪</span>
+            {% if c.max_discount_amount %}<div class='muted' style='font-size:12px'>سقف {{ "{:,.0f}".format(c.max_discount_amount) }}</div>{% endif %}
+          {% else %}
+            <span class='badge'>{{ "{:,.0f}".format(c.discount_value) }} تومان</span>
+          {% endif %}
+        </td>
+        <td>
+          <strong>{{ c.used_count }}</strong>
+          {% if c.usage_limit_total is not none %}/ {{ c.usage_limit_total }}{% else %}/ ∞{% endif %}
+          {% if c.reserved_count %}<div class='muted' style='font-size:12px'>رزرو فعال: {{ c.reserved_count }}</div>{% endif %}
+          {% if c.total_discount_given %}<div class='muted' style='font-size:12px'>{{ "{:,.0f}".format(c.total_discount_given) }} ت</div>{% endif %}
+        </td>
+        <td style='font-size:12px'>
+          {% if c.usage_limit_per_user %}<div>هر کاربر: {{ c.usage_limit_per_user }}×</div>{% endif %}
+          {% if c.min_order_amount %}<div>حداقل: {{ "{:,.0f}".format(c.min_order_amount) }} ت</div>{% endif %}
+          {% if c.new_users_only %}<div><span class='badge info'>اولین خرید</span></div>{% endif %}
+          {% if c.allowed_names %}<div>محصولات: {{ c.allowed_names|join('، ') }}</div>{% endif %}
+        </td>
+        <td style='font-size:12px' dir='ltr'>
+          {% if c.starts_at %}<div>از: {{ c.starts_at_display }}</div>{% endif %}
+          {% if c.expires_at %}<div>تا: {{ c.expires_at_display }}</div>{% endif %}
+          {% if not c.starts_at and not c.expires_at %}نامحدود{% endif %}
+        </td>
+        <td>
+          {% if c.status_key == 'active' %}<span class='badge'>فعال</span>
+          {% elif c.status_key == 'inactive' %}<span class='badge off'>غیرفعال</span>
+          {% elif c.status_key == 'expired' %}<span class='badge off'>منقضی</span>
+          {% elif c.status_key == 'exhausted' %}<span class='badge off'>تکمیل‌شده</span>
+          {% elif c.status_key == 'scheduled' %}<span class='badge info'>زمان‌بندی</span>
+          {% endif %}
+        </td>
+        <td>
+          <div class='actions'>
+            <form method='post' action='/admin/discounts/{{ c.id }}/toggle' style='display:inline'>
+              <button class='btn secondary'>{% if c.active %}⏸ غیرفعال{% else %}✅ فعال{% endif %}</button>
+            </form>
+            <form method='post' action='/admin/discounts/{{ c.id }}/delete' style='display:inline' onsubmit="return confirm('این کد تخفیف حذف/غیرفعال شود؟')">
+              <button class='btn danger'>🗑</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% else %}
+  <div class='empty'><div class='ic'>🏷</div>هیچ کد تخفیفی با این فیلتر پیدا نشد.</div>
+  {% endif %}
+</div>
+<script>(function(){var m=document.getElementById('dc_mode');if(!m)return;function sync(){var b=m.value==='batch';document.getElementById('dc_code_box').style.display=b?'none':'';document.getElementById('dc_prefix_box').style.display=b?'':'none';document.getElementById('dc_count_box').style.display=b?'':'none';}m.addEventListener('change',sync);sync();})();</script>
+""").render(
+            stats=stats_d,
+            codes=codes,
+            all_products=all_products,
+            filter_status=filter_status,
+            search_q=search_q,
+            sort_by=sort_by,
+        )
+        title = "کد تخفیف"
     else: body=_JINJA.from_string("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 پنل‌ها</a><a href='/admin?section=products'>🛍 محصولات</a><a href='/admin?section=users'>👥 کاربران</a></div></div><div class='card'><h2>فروش ۷ روز اخیر</h2>{% if sales_max > 0 %}<div class='spark'>{% for d in sales %}<div class='spark-col' title='{{ d.date }}: {{ d.total }} تومان ({{ d.count }} سفارش)'><div class='spark-bar' style='height: {{ (d.total / sales_max * 100) | round(0, 'floor') | int }}%'></div><small>{{ d.label }}</small></div>{% endfor %}</div><p class='muted'>مجموع هفته: {{ sales_week_total }} تومان</p>{% else %}<p class='muted'>هنوز فروشی در این هفته ثبت نشده است.</p>{% endif %}</div><div class='card'><h2>وضعیت سرورها</h2>{% if servers %}<table class='table'><thead><tr><th>سرور</th><th>نوع</th><th>وضعیت</th></tr></thead><tbody>{% for sv in servers %}<tr><td>{{ sv.name }}</td><td><span class='pill'>{{ {'xui':'3x-ui','pasarguard':'پاسارگارد'}[sv.type] if sv.type in ['xui','pasarguard'] else sv.type }}</span></td><td>{% if sv.alive is none %}<span class='pill'>غیرفعال</span>{% elif sv.alive %}<span class='pill ok'>متصل</span>{% else %}<span class='pill bad'>قطع</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% else %}<p class='muted'>هنوز پنلی اضافه نشده است.</p>{% endif %}</div>""").render(stats=stats, sales=sales, sales_max=sales_max, sales_week_total=sales_week_total, servers=servers); title="نمای کلی"
     connection.close(); return web_render(section,title,body,request)
 
@@ -1101,6 +1327,148 @@ async def web_channels_delete(channel_id: int, request: Request):
     membership_cache.clear()
     _sync_required_channel_legacy_var()
     return RedirectResponse(f"/admin?section=channels&flash={quote(tr('join_deleted_ok'))}", status_code=303)
+
+
+@app.post("/admin/discounts/create")
+async def web_discounts_create(request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    mode = str(form.get("mode") or "single").strip().lower()
+    discount_type = str(form.get("discount_type") or "percent").strip().lower()
+    raw_val = str(form.get("discount_value") or "").strip().translate(discounts_mod._FA_DIGITS)
+    try:
+        discount_value = float(raw_val)
+    except ValueError:
+        return RedirectResponse(f"/admin?section=discounts&flash={quote('مقدار تخفیف نامعتبر است.')}", status_code=303)
+
+    raw_max = str(form.get("max_discount_amount") or "").strip().translate(discounts_mod._FA_DIGITS)
+    max_discount = None
+    if raw_max:
+        try:
+            max_discount = float(raw_max)
+        except ValueError:
+            pass
+
+    raw_min = str(form.get("min_order_amount") or "0").strip().translate(discounts_mod._FA_DIGITS)
+    try:
+        min_order = max(0.0, float(raw_min))
+    except ValueError:
+        min_order = 0.0
+
+    raw_total = str(form.get("usage_limit_total") or "").strip().translate(discounts_mod._FA_DIGITS)
+    total_limit = int(raw_total) if raw_total.isdigit() and int(raw_total) > 0 else None
+
+    raw_per_user = str(form.get("usage_limit_per_user") or "").strip().translate(discounts_mod._FA_DIGITS)
+    per_user = int(raw_per_user) if raw_per_user.isdigit() and int(raw_per_user) > 0 else None
+
+    try:
+        starts_at = discounts_mod.parse_datetime_input(str(form.get("starts_at") or ""), end_of_day=False)
+        expires_at = discounts_mod.parse_datetime_input(str(form.get("expires_at") or ""), end_of_day=True)
+    except ValueError as exc:
+        return RedirectResponse(f"/admin?section=discounts&flash={quote(str(exc))}", status_code=303)
+
+    if starts_at and expires_at and expires_at <= starts_at:
+        return RedirectResponse(f"/admin?section=discounts&flash={quote('تاریخ انقضا باید بعد از تاریخ شروع باشد.')}", status_code=303)
+
+    allowed_ids = [int(str(x)) for x in (form.getlist("allowed_product_ids") if hasattr(form, "getlist") else []) if str(x).isdigit()]
+    new_users_only = str(form.get("new_users_only") or "") in ("1", "true", "on", "yes")
+    active = str(form.get("active") or "") in ("1", "true", "on", "yes")
+    note = str(form.get("note") or "").strip()
+
+    if mode == "batch":
+        raw_cnt = str(form.get("batch_count") or "10").strip().translate(discounts_mod._FA_DIGITS)
+        cnt = int(raw_cnt) if raw_cnt.isdigit() else 10
+        prefix = str(form.get("prefix") or "").strip()
+        created, err = discounts_mod.create_discount_codes_batch(
+            get_db,
+            now_text,
+            count=cnt,
+            prefix=prefix,
+            discount_type=discount_type,
+            discount_value=discount_value,
+            max_discount_amount=max_discount,
+            starts_at=starts_at,
+            expires_at=expires_at,
+            usage_limit_total=total_limit if total_limit is not None else 1,
+            usage_limit_per_user=per_user if per_user is not None else 1,
+            min_order_amount=min_order,
+            allowed_product_ids=allowed_ids,
+            new_users_only=new_users_only,
+            active=active,
+            note=note,
+        )
+        if err:
+            return RedirectResponse(f"/admin?section=discounts&flash={quote(err)}", status_code=303)
+        return RedirectResponse(
+            f"/admin?section=discounts&flash={quote(f'✅ {len(created)} کد تخفیف دسته‌ای ساخته شد.')}",
+            status_code=303,
+        )
+
+    raw_code = str(form.get("code") or "").strip()
+    if not raw_code:
+        raw_code = discounts_mod.generate_random_code(prefix="", length=8)
+    _, err = discounts_mod.create_discount_code(
+        get_db,
+        now_text,
+        code=raw_code,
+        discount_type=discount_type,
+        discount_value=discount_value,
+        max_discount_amount=max_discount,
+        starts_at=starts_at,
+        expires_at=expires_at,
+        usage_limit_total=total_limit,
+        usage_limit_per_user=per_user,
+        min_order_amount=min_order,
+        allowed_product_ids=allowed_ids,
+        new_users_only=new_users_only,
+        active=active,
+        note=note,
+    )
+    if err:
+        return RedirectResponse(f"/admin?section=discounts&flash={quote(err)}", status_code=303)
+    return RedirectResponse(
+        f"/admin?section=discounts&flash={quote('✅ کد تخفیف با موفقیت ساخته شد.')}",
+        status_code=303,
+    )
+
+
+@app.post("/admin/discounts/{code_id}/toggle")
+async def web_discounts_toggle(code_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    new_state = discounts_mod.toggle_discount_code(get_db, now_text, code_id)
+    if new_state is None:
+        return RedirectResponse(f"/admin?section=discounts&flash={quote('کد تخفیف پیدا نشد.')}", status_code=303)
+    msg = "✅ کد تخفیف فعال شد." if new_state else "⏸ کد تخفیف غیرفعال شد."
+    return RedirectResponse(f"/admin?section=discounts&flash={quote(msg)}", status_code=303)
+
+
+@app.post("/admin/discounts/{code_id}/delete")
+async def web_discounts_delete(code_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    _, msg = discounts_mod.delete_discount_code(get_db, code_id)
+    return RedirectResponse(f"/admin?section=discounts&flash={quote(msg)}", status_code=303)
+
+
+@app.get("/admin/discounts/export")
+async def web_discounts_export(request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    filter_status = (request.query_params.get("status") or "all").strip().lower()
+    search_q = (request.query_params.get("q") or "").strip()[:60]
+    csv_bytes = discounts_mod.export_discount_codes_csv(
+        get_db,
+        filter_status=filter_status,
+        search=search_q,
+    )
+    from fastapi.responses import Response as FastAPIResponse
+    return FastAPIResponse(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="discount-codes.csv"'},
+    )
 
 
 @app.get("/admin/panel/new", response_class=HTMLResponse)
@@ -3776,6 +4144,7 @@ class UserStates(StatesGroup):
     waiting_topup_proof = State()
     waiting_trial_category = State()
     waiting_subscription_traffic = State()
+    waiting_discount_code = State()
 
 
 # =========================================================
@@ -4212,7 +4581,7 @@ def users_list_keyboard(page: int = 0):
     return InlineKeyboardMarkup(inline_keyboard=buttons), total
 
 
-def buy_payment_method_keyboard(order_id: int, wallet_ok: bool = True):
+def buy_payment_method_keyboard(order_id: int, wallet_ok: bool = True, has_discount: bool = False):
     """Payment options; the wallet button only shows when it can actually pay."""
     rows = []
     if wallet_ok:
@@ -4235,6 +4604,24 @@ def buy_payment_method_keyboard(order_id: int, wallet_ok: bool = True):
             callback_data=(f"pay_card:{order_id}"),
         ),
     ])
+    if has_discount:
+        rows.append([
+            InlineKeyboardButton(
+                text="✏️ تغییر کد تخفیف",
+                callback_data=f"apply_discount:{order_id}",
+            ),
+            InlineKeyboardButton(
+                text=tr("discount_btn_remove"),
+                callback_data=f"remove_discount:{order_id}",
+            ),
+        ])
+    else:
+        rows.append([
+            InlineKeyboardButton(
+                text=tr("discount_btn_apply"),
+                callback_data=f"apply_discount:{order_id}",
+            ),
+        ])
     rows.append([
         InlineKeyboardButton(
             text="➕ شارژ کیف پول",
@@ -6053,8 +6440,19 @@ def cancel_open_plan_orders(telegram_id: int, product_id: int) -> int:
     'pending_payment' orders are cancelled: one whose receipt is already
     waiting for the admins stays, and the caller then returns it.
     """
+    ts = now_text()
     connection = get_db()
     try:
+        connection.execute("BEGIN IMMEDIATE")
+        rows = connection.execute(
+            """
+            SELECT id FROM orders
+            WHERE telegram_id = ? AND product_id = ? AND status = 'pending_payment'
+            """,
+            (telegram_id, product_id),
+        ).fetchall()
+        for row in rows:
+            discounts_mod.release_order_discount_in_tx(connection, row["id"], ts)
         cursor = connection.execute(
             """
             UPDATE orders SET status = 'cancelled'
@@ -6064,25 +6462,46 @@ def cancel_open_plan_orders(telegram_id: int, product_id: int) -> int:
         )
         connection.commit()
         return cursor.rowcount
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
 
 def expire_unpaid_orders(telegram_id: int, product_id: int) -> int:
     """Close stale unpaid orders before creating a new order."""
+    ts = now_text()
     connection = get_db()
-    cursor = connection.execute(
-        """
-        UPDATE orders SET status = 'expired'
-        WHERE telegram_id = ? AND product_id = ?
-          AND status IN ('pending_payment', 'pending_admin')
-          AND expires_at <= ?
-        """,
-        (telegram_id, product_id, now_text()),
-    )
-    connection.commit()
-    connection.close()
-    return cursor.rowcount
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        rows = connection.execute(
+            """
+            SELECT id FROM orders
+            WHERE telegram_id = ? AND product_id = ?
+              AND status IN ('pending_payment', 'pending_admin')
+              AND expires_at <= ?
+            """,
+            (telegram_id, product_id, ts),
+        ).fetchall()
+        for row in rows:
+            discounts_mod.release_order_discount_in_tx(connection, row["id"], ts)
+        cursor = connection.execute(
+            """
+            UPDATE orders SET status = 'expired'
+            WHERE telegram_id = ? AND product_id = ?
+              AND status IN ('pending_payment', 'pending_admin')
+              AND expires_at <= ?
+            """,
+            (telegram_id, product_id, ts),
+        )
+        connection.commit()
+        return cursor.rowcount
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def create_order(
@@ -6111,7 +6530,8 @@ def create_order(
     else:
         final_duration = int(product["duration_days"]) if product["duration_days"] is not None else 0
         final_volume = float(product["volume_gb"]) if product["volume_gb"] is not None else 0.0
-        amount = float(product["price"])
+        # قیمت پایه پس از اعمال تخفیف نمایندگی (در صورت وجود)
+        amount = price_for_user(telegram_id, float(product["price"]))
 
     if product["category_id"] is None and get_stock(product_id) <= 0:
         return None, "موجودی محصول تمام شده است."
@@ -6149,52 +6569,55 @@ def create_order(
     )
 
     connection = get_db()
-
-    cursor = connection.execute(
-        """
-        INSERT INTO orders (
-            telegram_id,
-            product_id,
-            amount,
-            status,
-            created_at,
-            expires_at,
-            duration_days,
-            volume_gb
-        )
-        VALUES (
-            ?, ?, ?, 'pending_payment', ?, ?, ?, ?
-        )
-        """,
-        (
-            telegram_id,
-            product_id,
-            amount,
-            created_at.isoformat(
-                timespec="seconds"
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO orders (
+                telegram_id,
+                product_id,
+                amount,
+                original_amount,
+                discount_amount,
+                status,
+                created_at,
+                expires_at,
+                duration_days,
+                volume_gb
+            )
+            VALUES (
+                ?, ?, ?, ?, 0, 'pending_payment', ?, ?, ?, ?
+            )
+            """,
+            (
+                telegram_id,
+                product_id,
+                amount,
+                amount,
+                created_at.isoformat(
+                    timespec="seconds"
+                ),
+                expires_at.isoformat(
+                    timespec="seconds"
+                ),
+                final_duration,
+                final_volume,
             ),
-            expires_at.isoformat(
-                timespec="seconds"
-            ),
-            final_duration,
-            final_volume,
-        ),
-    )
+        )
 
-    connection.commit()
+        connection.commit()
 
-    order = connection.execute(
-        """
-        SELECT *
-        FROM orders
-        WHERE id = ?
-        """,
-        (cursor.lastrowid,),
-    ).fetchone()
+        order = connection.execute(
+            """
+            SELECT *
+            FROM orders
+            WHERE id = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
 
-    connection.close()
-
-    return order, None
+        return order, None
+    finally:
+        connection.close()
 
 
 def update_order_proof(
@@ -6236,31 +6659,36 @@ def cancel_order(
     order_id: int,
     telegram_id: int,
 ):
+    ts = now_text()
     connection = get_db()
-
-    cursor = connection.execute(
-        """
-        UPDATE orders
-        SET status = 'cancelled'
-        WHERE id = ?
-        AND telegram_id = ?
-        AND status IN (
-            'pending_payment',
-            'pending_admin'
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        cursor = connection.execute(
+            """
+            UPDATE orders
+            SET status = 'cancelled'
+            WHERE id = ?
+            AND telegram_id = ?
+            AND status IN (
+                'pending_payment',
+                'pending_admin'
+            )
+            """,
+            (
+                order_id,
+                telegram_id,
+            ),
         )
-        """,
-        (
-            order_id,
-            telegram_id,
-        ),
-    )
-
-    connection.commit()
-
-    cancelled = cursor.rowcount > 0
-
-    connection.close()
-    return cancelled
+        cancelled = cursor.rowcount > 0
+        if cancelled:
+            discounts_mod.release_order_discount_in_tx(connection, order_id, ts)
+        connection.commit()
+        return cancelled
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 def get_latest_waiting_order(
@@ -6480,6 +6908,7 @@ def approve_manual_order(
                 order_id,
             ),
         )
+        discounts_mod.consume_order_discount_in_tx(connection, order_id, approved_at)
 
         connection.commit()
 
@@ -6583,6 +7012,7 @@ def _finish_xui_order(order_id: int, approved_by: int, email: str, links: list[s
             """,
             (approved_at, approved_by, delivered, email, subscription_url, sub_id, order_id),
         )
+        discounts_mod.consume_order_discount_in_tx(connection, order_id, approved_at)
         connection.commit()
         return {
             "success": True,
@@ -6746,6 +7176,7 @@ def pay_order_with_wallet(order_id: int):
             """,
             (approved_at, inventory["config"], order_id),
         )
+        discounts_mod.consume_order_discount_in_tx(connection, order_id, approved_at)
         connection.commit()
         return {
             "success": True,
@@ -7088,31 +7519,37 @@ def reject_order(
     order_id: int,
     admin_id: int,
 ):
+    ts = now_text()
     connection = get_db()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        cursor = connection.execute(
+            """
+            UPDATE orders
+            SET
+                status = 'rejected',
+                rejected_at = ?,
+                rejected_by = ?
+            WHERE id = ?
+            AND status = 'pending_admin'
+            """,
+            (
+                ts,
+                admin_id,
+                order_id,
+            ),
+        )
 
-    cursor = connection.execute(
-        """
-        UPDATE orders
-        SET
-            status = 'rejected',
-            rejected_at = ?,
-            rejected_by = ?
-        WHERE id = ?
-        AND status = 'pending_admin'
-        """,
-        (
-            now_text(),
-            admin_id,
-            order_id,
-        ),
-    )
-
-    connection.commit()
-
-    rejected = cursor.rowcount > 0
-
-    connection.close()
-    return rejected
+        rejected = cursor.rowcount > 0
+        if rejected:
+            discounts_mod.release_order_discount_in_tx(connection, order_id, ts)
+        connection.commit()
+        return rejected
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 # =========================================================
@@ -7247,6 +7684,15 @@ def order_admin_caption(order) -> str:
         order["proof_text"] or "بدون توضیح"
     )
 
+    discount_block = ""
+    if order["discount_code"] and float(order["discount_amount"] or 0) > 0:
+        orig_val = float(order["original_amount"] or order["amount"])
+        disc_val = float(order["discount_amount"] or 0)
+        discount_block = (
+            f"🏷 کد تخفیف: <code>{html.escape(str(order['discount_code']))}</code> "
+            f"(اصل: <s>{orig_val:,.0f}</s> | تخفیف: <b>−{disc_val:,.0f}</b> تومان)\n"
+        )
+
     return (
         "💳 <b>رسید پرداخت جدید</b>\n\n"
         f"🧾 شماره سفارش: "
@@ -7258,7 +7704,8 @@ def order_admin_caption(order) -> str:
         f"<b>{html.escape(order['product_name'])}</b>\n"
         f"⏳ مدت: <b>{order['duration_days']}</b> روز\n"
         f"📊 حجم: <b>{order['volume_gb']}</b> گیگ\n"
-        f"💰 مبلغ: <b>{order['amount']:,.0f}</b> تومان\n"
+        f"{discount_block}"
+        f"💰 مبلغ قابل پرداخت: <b>{order['amount']:,.0f}</b> تومان\n"
         f"🔗 نوع اتصال: "
         f"{'خودکار از پنل' if order['category_id'] else 'دستی'}\n"
         f"📝 توضیحات رسید:\n{proof_text}\n\n"
@@ -7442,6 +7889,15 @@ async def backup_worker():
 async def auto_approve_worker():
     while True:
         try:
+            try:
+                _c = get_db()
+                try:
+                    discounts_mod._cleanup_stale_reservations_in_tx(_c, now_text())
+                    _c.commit()
+                finally:
+                    _c.close()
+            except Exception as _disc_err:
+                print("Discount stale cleanup error:", _disc_err, flush=True)
             requeued = requeue_stale_provisioning_orders()
             if requeued:
                 print(f"Requeued {requeued} stuck provisioning order(s) for admin review.", flush=True)
@@ -7610,6 +8066,33 @@ async def _continue_after_join(
     if action == "tutorials":
         await tutorial_handler(callback.message, actor=callback.from_user)
         return
+    if action == "discount":
+        actor = callback.from_user
+        if actor:
+            conn = get_db()
+            try:
+                pending = conn.execute(
+                    "SELECT id FROM orders WHERE telegram_id = ? AND status = 'pending_payment' ORDER BY id DESC LIMIT 1",
+                    (actor.id,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if pending:
+                oid = int(pending["id"])
+                await state.set_state(UserStates.waiting_discount_code)
+                await state.update_data(discount_order_id=oid)
+                cancel_kb = InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text=tr("discount_btn_cancel"), callback_data=f"cancel_discount:{oid}")]
+                    ]
+                )
+                await callback.message.answer(tr("discount_prompt"), reply_markup=cancel_kb, parse_mode="HTML")
+                return
+        await callback.message.answer(
+            "ابتدا محصولی را برای خرید انتخاب کن و در صفحه روش پرداخت کد تخفیف را وارد کن.",
+            reply_markup=products_keyboard(actor.id if actor else None),
+        )
+        return
     if action.startswith("bp:"):
         try:
             product_id = int(action.split(":", 1)[1])
@@ -7666,6 +8149,11 @@ async def membership_message_middleware(handler, event: Message, data):
         return await handler(event, data)
 
     if event.text and event.text.startswith("/start"):
+        return await handler(event, data)
+
+    # Allow users who are currently typing a discount code to get exact validation feedback
+    raw_state = data.get("raw_state")
+    if raw_state == UserStates.waiting_discount_code.state:
         return await handler(event, data)
 
     check = await check_user_required_channels(event.from_user.id)
@@ -10106,21 +10594,68 @@ async def custom_config_duration(message: Message, state: FSMContext):
     if error:
         await message.answer(error, reply_markup=get_main_keyboard())
         return
-    # Show what the order actually is: when an identical unpaid order already
-    # existed it is returned instead, and that is the one that will be paid.
-    shown_volume, shown_days = float(order["volume_gb"]), int(order["duration_days"])
-    shown_quote = custom_plan_quote(plan, shown_volume, shown_days)
-    user = get_user(message.from_user.id)
+    await _render_order_payment_message(
+        message.from_user,
+        message,
+        order,
+        header="🧩 <b>کانفیگ دلخواه شما</b>",
+        show_reseller_note=False,
+    )
+
+
+async def _render_order_payment_message(
+    actor,
+    message: Message,
+    order,
+    *,
+    header: str = "🛍 <b>روش پرداخت را انتخاب کن</b>",
+    show_reseller_note: bool = True,
+):
+    """Render the order payment summary + keyboard, accurately reflecting reseller and discount prices."""
+    order_dict = dict(order)
+    product = get_product(order_dict["product_id"])
+    prod_dict = dict(product) if product else {}
+    user = get_user(actor.id)
     balance = float(user["balance"]) if user else 0.0
-    final_price = float(order["amount"])
+    final_price = float(order_dict["amount"])
+    has_discount = bool(order_dict.get("discount_code")) and float(order_dict.get("discount_amount") or 0) > 0
     affordable = balance >= final_price
+
+    lines = [header, ""]
+    if prod_dict.get("name"):
+        if is_custom_plan(prod_dict):
+            lines.append(f"📦 {html.escape(str(prod_dict['name']))}")
+        else:
+            lines.append(f"📦 محصول: <b>{html.escape(str(prod_dict['name']))}</b>")
+
+    if is_custom_plan(prod_dict) and order_dict.get("volume_gb") and order_dict.get("duration_days"):
+        shown_quote = custom_plan_quote(prod_dict, float(order_dict["volume_gb"]), int(order_dict["duration_days"]))
+        lines.append(_plan_summary(prod_dict, float(order_dict["volume_gb"]), int(order_dict["duration_days"]), shown_quote))
+    else:
+        if prod_dict.get("duration_days") is not None:
+            lines.append(f"⏳ مدت: <b>{prod_dict['duration_days']}</b> روز")
+        if prod_dict.get("volume_gb") is not None:
+            lines.append(f"📊 حجم: <b>{prod_dict['volume_gb']} GB</b>")
+
+    if has_discount:
+        orig_val = float(order_dict.get("original_amount") or final_price)
+        disc_val = float(order_dict.get("discount_amount") or 0)
+        code_str = html.escape(str(order_dict.get("discount_code") or ""))
+        lines.append(f"💵 قیمت اصلی: <s>{fa_number(orig_val)}</s> تومان")
+        lines.append(f"🏷 کد تخفیف (<code>{code_str}</code>): <b>−{fa_number(disc_val)}</b> تومان")
+        lines.append(f"💰 مبلغ قابل پرداخت: <b>{fa_number(final_price)}</b> تومان")
+    else:
+        if show_reseller_note and prod_dict.get("price") is not None:
+            discount_note = reseller_price_note(actor.id, float(prod_dict["price"]))
+            if discount_note:
+                lines.append(html.escape(discount_note))
+        lines.append(f"💰 مبلغ قابل پرداخت: <b>{fa_number(final_price)}</b> تومان")
+
+    lines.append(f"\n👛 موجودی کیف پول شما: <b>{fa_number(balance)}</b> تومان")
+
     await message.answer(
-        "🧩 <b>کانفیگ دلخواه شما</b>\n\n"
-        f"📦 {html.escape(plan['name'])}\n"
-        f"{_plan_summary(plan, shown_volume, shown_days, shown_quote)}\n\n"
-        f"💰 مبلغ قابل پرداخت: <b>{fa_number(final_price)}</b> تومان\n"
-        f"\n👛 موجودی کیف پول شما: <b>{fa_number(balance)}</b> تومان",
-        reply_markup=buy_payment_method_keyboard(order["id"], wallet_ok=affordable),
+        "\n".join(lines),
+        reply_markup=buy_payment_method_keyboard(order_dict["id"], wallet_ok=affordable, has_discount=has_discount),
         parse_mode="HTML",
     )
 
@@ -10145,27 +10680,12 @@ async def buy_product_for(actor, message: Message, product):
         )
         return
 
-    user = get_user(actor.id)
-    balance = float(user["balance"]) if user else 0.0
-    final_price = price_for_user(actor.id, float(product["price"]))
-    affordable = balance >= final_price
-    discount_note = reseller_price_note(actor.id, float(product["price"]))
-
-    await message.answer(
-        "🛍 <b>روش پرداخت را انتخاب کن</b>\n\n"
-        f"📦 محصول: "
-        f"<b>{html.escape(product['name'])}</b>\n"
-        f"⏳ مدت: "
-        f"<b>{product['duration_days']}</b> روز\n"
-        f"📊 حجم: "
-        f"<b>{product['volume_gb']} GB</b>\n"
-        f"💰 مبلغ قابل پرداخت: "
-        f"<b>{final_price:,.0f}</b> تومان\n"
-        + (f"{html.escape(discount_note)}\n" if discount_note else "")
-        + f"\n👛 موجودی کیف پول شما: "
-        f"<b>{balance:,.0f}</b> تومان",
-        reply_markup=buy_payment_method_keyboard(order["id"], wallet_ok=affordable),
-        parse_mode="HTML",
+    await _render_order_payment_message(
+        actor,
+        message,
+        order,
+        header="🛍 <b>روش پرداخت را انتخاب کن</b>",
+        show_reseller_note=True,
     )
 
 
@@ -10257,6 +10777,13 @@ async def pay_card_callback(
         )
         return
 
+    disc_note = ""
+    if order["discount_code"] and float(order["discount_amount"] or 0) > 0:
+        disc_note = (
+            f"🏷 کد تخفیف (<code>{html.escape(str(order['discount_code']))}</code>): "
+            f"<b>−{float(order['discount_amount']):,.0f}</b> تومان\n"
+        )
+
     await callback.message.answer(
         "💳 <b>پرداخت کارت‌به‌کارت</b>\n\n"
         f"📦 محصول: "
@@ -10265,6 +10792,7 @@ async def pay_card_callback(
         f"<b>{order['duration_days']}</b> روز\n"
         f"📊 حجم: "
         f"<b>{order['volume_gb']} GB</b>\n"
+        f"{disc_note}"
         f"💰 مبلغ قابل پرداخت: "
         f"<b>{order['amount']:,.0f}</b> تومان\n\n"
         "لطفاً مبلغ دقیق را به شماره کارت زیر "
@@ -10283,6 +10811,158 @@ async def pay_card_callback(
     )
 
     await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("apply_discount:"))
+async def apply_discount_callback(
+    callback: CallbackQuery,
+    state: FSMContext,
+):
+    try:
+        order_id = int(callback.data.split(":", 1)[1])
+    except (IndexError, ValueError):
+        await callback.answer("سفارش نامعتبر است.", show_alert=True)
+        return
+
+    order = get_order(order_id)
+    if order is None or order["telegram_id"] != callback.from_user.id:
+        await callback.answer("سفارش پیدا نشد.", show_alert=True)
+        return
+    if order["status"] != "pending_payment":
+        await callback.answer("برای این سفارش دیگر امکان اعمال کد تخفیف وجود ندارد.", show_alert=True)
+        return
+
+    await state.set_state(UserStates.waiting_discount_code)
+    await state.update_data(discount_order_id=order_id)
+    cancel_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=tr("discount_btn_cancel"), callback_data=f"cancel_discount:{order_id}")]
+        ]
+    )
+    await callback.message.answer(
+        tr("discount_prompt"),
+        reply_markup=cancel_kb,
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("cancel_discount:"))
+async def cancel_discount_callback(
+    callback: CallbackQuery,
+    state: FSMContext,
+):
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.answer("انصراف از وارد کردن کد تخفیف.")
+
+
+@dp.callback_query(F.data.startswith("remove_discount:"))
+async def remove_discount_callback(
+    callback: CallbackQuery,
+):
+    try:
+        order_id = int(callback.data.split(":", 1)[1])
+    except (IndexError, ValueError):
+        await callback.answer("سفارش نامعتبر است.", show_alert=True)
+        return
+
+    order = get_order(order_id)
+    if order is None or order["telegram_id"] != callback.from_user.id:
+        await callback.answer("سفارش پیدا نشد.", show_alert=True)
+        return
+    if order["status"] != "pending_payment":
+        await callback.answer("امکان حذف کد تخفیف برای این سفارش وجود ندارد.", show_alert=True)
+        return
+
+    ok, _ = discounts_mod.remove_discount_from_order(
+        get_db,
+        order_id=order_id,
+        telegram_id=callback.from_user.id,
+    )
+    if not ok:
+        await callback.answer("امکان حذف کد تخفیف نبود.", show_alert=True)
+        return
+
+    updated_order = get_order(order_id)
+    await callback.answer(tr("discount_removed"), show_alert=False)
+    if updated_order:
+        await _render_order_payment_message(callback.from_user, callback.message, updated_order)
+
+
+@dp.message(UserStates.waiting_discount_code)
+async def receive_discount_code(
+    message: Message,
+    state: FSMContext,
+):
+    if message.text and message.text.strip() in ("❌ لغو", "انصراف", "/cancel"):
+        await state.clear()
+        await message.answer("ورود کد تخفیف لغو شد.", reply_markup=get_main_keyboard())
+        return
+
+    # Mandatory membership enforcement right at discount entry too
+    if not is_admin(message.from_user.id):
+        check = await check_user_required_channels(message.from_user.id)
+        if not check.passed:
+            await state.clear()
+            await message.answer(
+                _membership_prompt_text(),
+                reply_markup=join_channel_keyboard(check.missing_channels, next_action="buy"),
+                parse_mode="HTML",
+            )
+            return
+
+    data = await state.get_data()
+    order_id = data.get("discount_order_id")
+    if not order_id:
+        await state.clear()
+        await message.answer("سفارش فعالی برای اعمال کد تخفیف پیدا نشد.", reply_markup=get_main_keyboard())
+        return
+
+    order = get_order(int(order_id))
+    if order is None or order["telegram_id"] != message.from_user.id or order["status"] != "pending_payment":
+        await state.clear()
+        await message.answer("این سفارش دیگر در انتظار پرداخت نیست.", reply_markup=get_main_keyboard())
+        return
+
+    # Compute true pre-discount base amount (in case another code is currently applied on this order)
+    orig_amount = float(order["original_amount"]) if order["original_amount"] is not None else float(order["amount"])
+
+    res = discounts_mod.reserve_discount_for_order(
+        get_db,
+        order_id=int(order_id),
+        telegram_id=message.from_user.id,
+        product_id=int(order["product_id"]),
+        code=message.text or "",
+        original_amount=orig_amount,
+    )
+    if not res.valid:
+        await message.answer(
+            res.error_message or tr("discount_err_not_found"),
+            reply_markup=cancel_keyboard,
+        )
+        return
+
+    await state.clear()
+    updated_order = get_order(int(order_id))
+    applied_code = str(res.code_row["code"]) if res.code_row else discounts_mod.normalize_code(message.text)
+    if updated_order:
+        await _render_order_payment_message(
+            message.from_user,
+            message,
+            updated_order,
+            header=tr(
+                "discount_applied",
+                code=html.escape(applied_code),
+                original=fa_number(res.original_amount),
+                discount=fa_number(res.discount_amount),
+                final=fa_number(res.final_amount),
+            ),
+            show_reseller_note=False,
+        )
 
 
 @dp.callback_query(F.data.startswith("pay_wallet:"))
@@ -11194,8 +11874,11 @@ async def reseller_panel_handler(message: Message):
 
 
 def support_identity() -> str:
-    """The identity behind the support button, read live from the env."""
-    username = os.getenv("SUPPORT_USERNAME", "").strip()
+    """The identity behind the support button, read from DB settings then env."""
+    db_val = (get_bot_setting("support_username", "") or "").strip()
+    if db_val:
+        return db_val
+    username = os.getenv("SUPPORT_USERNAME", "").strip() or str(SUPPORT_USERNAME or "").strip()
     support_id = os.getenv("SUPPORT_ID", "").strip()
     return username or support_id
 
