@@ -1,4 +1,5 @@
 import os
+import logging
 import html
 import asyncio
 from contextlib import asynccontextmanager
@@ -48,7 +49,7 @@ from aiogram.types import (
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
 from fastapi import FastAPI, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, Response
 from jinja2 import Environment
 from aiogram.fsm.storage.memory import MemoryStorage
 
@@ -62,6 +63,9 @@ from admin_control import (
 from texts import TEXTS as CENTRAL_TEXTS, t as tr
 import membership as membership_mod
 import discounts as discounts_mod
+import usage_card as usage_card_mod
+
+logger = logging.getLogger("litebot")
 from membership import (
     SETTING_ENABLED as MEMBERSHIP_ENABLED_KEY,
     SETTING_CACHE_TTL as MEMBERSHIP_CACHE_TTL_KEY,
@@ -299,6 +303,7 @@ WEB_NAV = [
     ("runtime", "تنظیمات", "⚙️"),
     ("channels", "عضویت اجباری", "📢"),
     ("discounts", "کد تخفیف", "🏷"),
+    ("usage_card", "کارت مصرف", "🖼"),
     ("gateways", "درگاه پرداخت", "💳"),
     ("backups", "بک‌آپ", "💾"),
     ("panels", "پنل‌ها", "🌐"),
@@ -1199,6 +1204,94 @@ async def web_admin(request: Request):
             sort_by=sort_by,
         )
         title = "کد تخفیف"
+    elif section == "usage_card":
+        card_settings, _ = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+        preview_ts = int(time.time())
+        body = _JINJA.from_string("""
+<div class='card'>
+  <div class='section-head'>
+    <div>
+      <h2>🖼 تنظیمات تصویر کارت مصرف اشتراک</h2>
+      <p class='muted'>ظاهر، بنر اطلاع‌رسانی، لوگو، اعداد و تقویم کارت مصرفی که کاربران هنگام بررسی اشتراک دریافت می‌کنند را از اینجا تنظیم کنید.</p>
+    </div>
+  </div>
+  <div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;align-items:start;margin-top:14px'>
+    <form method='post' action='/admin/usage-card/save' class='form-grid' id='uc_form'>
+      <div class='field'>
+        <label>وضعیت ارسال تصویر کارت مصرف</label>
+        <select name='enabled' id='uc_enabled'>
+          <option value='1' {% if s.enabled %}selected{% endif %}>روشن (ارسال تصویر شیشه‌ای)</option>
+          <option value='0' {% if not s.enabled %}selected{% endif %}>خاموش (فقط متن ساده)</option>
+        </select>
+      </div>
+      <div class='field'>
+        <label>متن بنر اطلاع‌رسانی (خالی = مخفی)</label>
+        <input name='notice_text' id='uc_notice_text' maxlength='90' value='{{ s.notice_text }}' placeholder='مثلاً: روزانه آپدیت می‌شود'>
+      </div>
+      <div class='field'>
+        <label>نام برند در کارت (خالی = نام برند پیش‌فرض ربات)</label>
+        <input name='brand_name' id='uc_brand_name' maxlength='40' value='{{ s.brand_name }}' placeholder='{{ default_brand }}'>
+      </div>
+      <div class='field'>
+        <label>نمایش لوگو در هدر</label>
+        <select name='show_logo' id='uc_show_logo'>
+          <option value='1' {% if s.show_logo %}selected{% endif %}>نمایش لوگو</option>
+          <option value='0' {% if not s.show_logo %}selected{% endif %}>مخفی‌کردن لوگو</option>
+        </select>
+      </div>
+      <div class='field'>
+        <label>نمایش چیپ زبان در هدر</label>
+        <select name='show_lang_chip' id='uc_show_lang_chip'>
+          <option value='0' {% if not s.show_lang_chip %}selected{% endif %}>مخفی</option>
+          <option value='1' {% if s.show_lang_chip %}selected{% endif %}>نمایش چیپ زبان</option>
+        </select>
+      </div>
+      <div class='field'>
+        <label>اعداد</label>
+        <select name='digits' id='uc_digits'>
+          <option value='fa' {% if s.digits == 'fa' %}selected{% endif %}>فارسی (۰۱۲۳۴۵۶۷۸۹)</option>
+          <option value='en' {% if s.digits == 'en' %}selected{% endif %}>انگلیسی (0123456789)</option>
+        </select>
+      </div>
+      <div class='field'>
+        <label>تقویم تاریخ انقضا</label>
+        <select name='calendar' id='uc_calendar'>
+          <option value='jalali' {% if s.calendar == 'jalali' %}selected{% endif %}>جلالی (شمسی)</option>
+          <option value='gregorian' {% if s.calendar == 'gregorian' %}selected{% endif %}>میلادی</option>
+        </select>
+      </div>
+      <div class='field'>
+        <label>رنگ تأکید اختیاری (Hex — خالی = خودکار بر اساس درصد باقی‌مانده)</label>
+        <input name='accent_color' id='uc_accent_color' dir='ltr' maxlength='7' value='{{ s.accent_color }}' placeholder='#38e8ff'>
+      </div>
+      <div class='form-actions' style='grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap'>
+        <button class='btn' type='submit'>💾 ذخیره تنظیمات</button>
+        <button class='btn secondary' type='button' onclick='ucRefreshPreview()'>👁 بروزرسانی پیش‌نمایش</button>
+      </div>
+    </form>
+    <div style='text-align:center'>
+      <div class='muted' style='margin-bottom:8px'>پیش‌نمایش زنده کارت مصرف</div>
+      <img id='uc_preview_img' src='/admin/usage-card/preview.png?t={{ preview_ts }}' alt='پیش‌نمایش کارت مصرف' style='max-width:340px;width:100%;border-radius:18px;border:1px solid rgba(255,255,255,0.16);box-shadow:0 12px 32px rgba(0,0,0,0.45)'>
+    </div>
+  </div>
+</div>
+<script>
+function ucRefreshPreview(){
+  var f=document.getElementById('uc_form');
+  if(!f)return;
+  var fd=new FormData(f);
+  var p=new URLSearchParams();
+  fd.forEach(function(v,k){p.set(k,String(v));});
+  var img=document.getElementById('uc_preview_img');
+  if(img){img.src='/admin/usage-card/preview.png?'+p.toString()+'&t='+Date.now();}
+}
+</script>
+""").render(
+            s=card_settings,
+            default_brand=brand_name(),
+            preview_ts=preview_ts,
+        )
+        title = "کارت مصرف"
     else: body=_JINJA.from_string("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 پنل‌ها</a><a href='/admin?section=products'>🛍 محصولات</a><a href='/admin?section=users'>👥 کاربران</a></div></div><div class='card'><h2>فروش ۷ روز اخیر</h2>{% if sales_max > 0 %}<div class='spark'>{% for d in sales %}<div class='spark-col' title='{{ d.date }}: {{ d.total }} تومان ({{ d.count }} سفارش)'><div class='spark-bar' style='height: {{ (d.total / sales_max * 100) | round(0, 'floor') | int }}%'></div><small>{{ d.label }}</small></div>{% endfor %}</div><p class='muted'>مجموع هفته: {{ sales_week_total }} تومان</p>{% else %}<p class='muted'>هنوز فروشی در این هفته ثبت نشده است.</p>{% endif %}</div><div class='card'><h2>وضعیت سرورها</h2>{% if servers %}<table class='table'><thead><tr><th>سرور</th><th>نوع</th><th>وضعیت</th></tr></thead><tbody>{% for sv in servers %}<tr><td>{{ sv.name }}</td><td><span class='pill'>{{ {'xui':'3x-ui','pasarguard':'پاسارگارد'}[sv.type] if sv.type in ['xui','pasarguard'] else sv.type }}</span></td><td>{% if sv.alive is none %}<span class='pill'>غیرفعال</span>{% elif sv.alive %}<span class='pill ok'>متصل</span>{% else %}<span class='pill bad'>قطع</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% else %}<p class='muted'>هنوز پنلی اضافه نشده است.</p>{% endif %}</div>""").render(stats=stats, sales=sales, sales_max=sales_max, sales_week_total=sales_week_total, servers=servers); title="نمای کلی"
     connection.close(); return web_render(section,title,body,request)
 
@@ -1463,12 +1556,88 @@ async def web_discounts_export(request: Request):
         filter_status=filter_status,
         search=search_q,
     )
-    from fastapi.responses import Response as FastAPIResponse
-    return FastAPIResponse(
+    return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="discount-codes.csv"'},
     )
+
+
+@app.post("/admin/usage-card/save")
+async def web_usage_card_save(request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    enabled = "0" if str(form.get("enabled") or "1") == "0" else "1"
+    notice_text = str(form.get("notice_text") or "").strip()[:90]
+    brand_val = str(form.get("brand_name") or "").strip()[:40]
+    show_logo = "0" if str(form.get("show_logo") or "1") == "0" else "1"
+    show_lang = "1" if str(form.get("show_lang_chip") or "0") == "1" else "0"
+    digits = "en" if str(form.get("digits") or "fa").lower() == "en" else "fa"
+    calendar = "gregorian" if str(form.get("calendar") or "jalali").lower() == "gregorian" else "jalali"
+    accent = str(form.get("accent_color") or "").strip()[:7]
+    if accent and not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
+        accent = ""
+
+    set_bot_setting("usage_card_enabled", enabled)
+    set_bot_setting("usage_card_notice_text", notice_text)
+    set_bot_setting("usage_card_brand_name", brand_val)
+    set_bot_setting("usage_card_show_logo", show_logo)
+    set_bot_setting("usage_card_show_lang_chip", show_lang)
+    set_bot_setting("usage_card_digits", digits)
+    set_bot_setting("usage_card_calendar", calendar)
+    set_bot_setting("usage_card_accent_color", accent)
+    set_bot_setting("usage_card_version", str(int(time.time() * 1000)))
+    usage_card_mod.clear_usage_card_cache()
+    return RedirectResponse(
+        f"/admin?section=usage_card&flash={quote('✅ تنظیمات کارت مصرف ذخیره شد.')}",
+        status_code=303,
+    )
+
+
+@app.get("/admin/usage-card/preview.png")
+async def web_usage_card_preview(request: Request):
+    if not web_guard(request):
+        return Response(status_code=403)
+    qp = request.query_params
+    base_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+    q_notice = qp.get("notice_text")
+    q_brand = qp.get("brand_name")
+    q_digits = qp.get("digits")
+    q_cal = qp.get("calendar")
+    q_accent = qp.get("accent_color")
+    eff_digits = q_digits if q_digits in ("fa", "en") else base_settings.digits
+    preview_settings = usage_card_mod.CardSettings(
+        enabled=True,
+        notice_text=(q_notice if q_notice is not None else base_settings.notice_text)[:90],
+        brand_name=(q_brand if q_brand is not None else base_settings.brand_name)[:40],
+        show_logo=(qp.get("show_logo") != "0") if "show_logo" in qp else base_settings.show_logo,
+        show_lang_chip=(qp.get("show_lang_chip") == "1") if "show_lang_chip" in qp else base_settings.show_lang_chip,
+        digits=eff_digits,
+        calendar=(q_cal if q_cal in ("jalali", "gregorian") else base_settings.calendar),
+        accent_color=(q_accent if q_accent is not None else base_settings.accent_color)[:7],
+        lang_code="FA" if eff_digits != "en" else "EN",
+    )
+    sample_now = int(time.time() * 1000)
+    gb = 1024 ** 3
+    sample_data = usage_card_mod.UsageCardData(
+        config_id="preview",
+        username="کاربر نمونه",
+        used_bytes=12.4 * gb,
+        total_bytes=50.0 * gb,
+        expiry_ms=sample_now + 24 * 86_400_000,
+        status="active",
+        service_name="اشتراک ۵۰ گیگ ماهانه",
+        now_ms=sample_now,
+    )
+    img_bytes, fmt, _ = await usage_card_mod.render_usage_card_async(
+        sample_data,
+        settings=preview_settings,
+        settings_version=f"prev-{settings_ver}",
+        ttl_seconds=15.0,
+    )
+    media_type = "image/jpeg" if fmt == "jpeg" else "image/png"
+    return Response(content=img_bytes, media_type=media_type)
 
 
 @app.get("/admin/panel/new", response_class=HTMLResponse)
@@ -11699,6 +11868,111 @@ async def my_subscriptions_handler(
     )
 
 
+def _load_order_usage_row(order_id: int, telegram_id: int):
+    connection = get_db()
+    try:
+        return connection.execute(
+            """
+            SELECT orders.*, products.name AS product_name, products.category_id,
+                   xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
+                   xui_panels.subscription_url
+            FROM orders JOIN products ON products.id = orders.product_id
+            LEFT JOIN categories ON categories.id = products.category_id
+            LEFT JOIN xui_panels ON xui_panels.id = categories.panel_id
+            WHERE orders.id = ? AND orders.telegram_id = ? AND orders.status = 'approved'
+            """,
+            (order_id, telegram_id),
+        ).fetchone()
+    finally:
+        connection.close()
+
+
+def _build_usage_card_data(order, traffic: dict) -> usage_card_mod.UsageCardData:
+    traffic = traffic or {}
+    up = float(traffic.get("up") or 0)
+    down = float(traffic.get("down") or 0)
+    total = float(traffic.get("total") or 0)
+    expiry_ms = int(traffic.get("expiryTime") or 0)
+    enable = traffic.get("enable", True)
+    status = "active" if enable else "disabled"
+    username = (
+        str(traffic.get("username") or "").strip()
+        or str(order["xui_email"] or "").strip()
+        or str(order["telegram_id"])
+    )
+    return usage_card_mod.UsageCardData(
+        config_id=order["id"],
+        username=username,
+        used_bytes=up + down,
+        total_bytes=total,
+        expiry_ms=expiry_ms,
+        status=status,
+        service_name=str(order["product_name"] or ""),
+    )
+
+
+def _usage_card_keyboard(order_id: int, sub_url: str) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    clean_url = (sub_url or "").strip()
+    if clean_url:
+        if len(clean_url) <= usage_card_mod.TELEGRAM_COPY_TEXT_LIMIT:
+            copy_btn = InlineKeyboardButton(
+                text=tr("card_btn_copy"),
+                copy_text=CopyTextButton(text=clean_url),
+            )
+        else:
+            copy_btn = InlineKeyboardButton(
+                text=tr("card_btn_copy"),
+                callback_data=f"sub_copy:{order_id}",
+            )
+        rows.append([
+            copy_btn,
+            InlineKeyboardButton(text=tr("card_btn_qr"), callback_data=f"sub_qr:{order_id}"),
+        ])
+    rows.append([
+        InlineKeyboardButton(text=tr("card_btn_refresh"), callback_data=f"sub_refresh:{order_id}"),
+        InlineKeyboardButton(text=tr("card_btn_renew"), callback_data=f"sub_renew:{order_id}"),
+    ])
+    rows.append([
+        InlineKeyboardButton(text=tr("card_btn_back"), callback_data="sub_back"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _usage_card_caption(order, traffic: dict, sub_url: str, settings: usage_card_mod.CardSettings) -> str:
+    up = float((traffic or {}).get("up") or 0)
+    down = float((traffic or {}).get("down") or 0)
+    total = float((traffic or {}).get("total") or 0)
+    used = up + down
+    remaining = max(0.0, total - used) if total > 0 else 0.0
+    expiry_ms = int((traffic or {}).get("expiryTime") or 0)
+    days_label, date_label, _ = usage_card_mod.format_expiry_info(
+        expiry_ms,
+        calendar=settings.calendar,
+        digits=settings.digits,
+        tz_name=settings.tz_name,
+    )
+    lines = [tr("card_caption_header", service=html.escape(str(order["product_name"] or "")))]
+    if sub_url:
+        lines.append(tr("card_caption_sub", url=html.escape(sub_url)))
+    else:
+        lines.append(tr("card_caption_no_url"))
+    if total > 0:
+        lines.append(
+            tr(
+                "card_caption_traffic",
+                used=usage_card_mod.format_volume_compact(used, settings.digits),
+                total=usage_card_mod.format_volume_compact(total, settings.digits),
+                remaining=usage_card_mod.format_volume_compact(remaining, settings.digits),
+            )
+        )
+    if date_label:
+        lines.append(tr("card_caption_expiry", days=days_label, date=date_label))
+    else:
+        lines.append(tr("card_caption_expiry_unlimited"))
+    return "\n".join(lines)
+
+
 @dp.callback_query(F.data.startswith("subscription_traffic:"))
 async def subscription_traffic_callback(callback: CallbackQuery):
     try:
@@ -11706,22 +11980,9 @@ async def subscription_traffic_callback(callback: CallbackQuery):
     except (IndexError, ValueError):
         await callback.answer("شناسه اشتراک معتبر نیست.", show_alert=True)
         return
-    connection = get_db()
-    order = connection.execute(
-        """
-        SELECT orders.*, products.name AS product_name, products.category_id,
-               xui_panels.base_url, xui_panels.api_token, xui_panels.panel_type,
-               xui_panels.subscription_url
-        FROM orders JOIN products ON products.id = orders.product_id
-        LEFT JOIN categories ON categories.id = products.category_id
-        LEFT JOIN xui_panels ON xui_panels.id = categories.panel_id
-        WHERE orders.id = ? AND orders.telegram_id = ? AND orders.status = 'approved'
-        """,
-        (order_id, callback.from_user.id),
-    ).fetchone()
-    connection.close()
+    order = _load_order_usage_row(order_id, callback.from_user.id)
     if order is None:
-        await callback.answer("اشتراک پیدا نشد.", show_alert=True)
+        await callback.answer(tr("card_not_found"), show_alert=True)
         return
     if not order["xui_email"] or not order["category_id"] or not order["base_url"]:
         await callback.answer("برای این اشتراک اطلاعات مصرف پنل در دسترس نیست.", show_alert=True)
@@ -11731,11 +11992,175 @@ async def subscription_traffic_callback(callback: CallbackQuery):
     except XUIError as error:
         await callback.answer(str(error), show_alert=True)
         return
-    await callback.message.answer(
+    except Exception as error:
+        logger.exception("Failed fetching traffic for order %s: %s", order_id, error)
+        await callback.answer("دریافت اطلاعات مصرف از پنل با خطا مواجه شد.", show_alert=True)
+        return
+
+    sub_url = str(order["subscription_url"] or order["delivered_config"] or "").strip()
+    card_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+    markup = _usage_card_keyboard(order_id, sub_url)
+
+    if not card_settings.enabled:
+        fallback = (
+            f"📊 <b>وضعیت اشتراک {html.escape(order['product_name'])}</b>\n\n"
+            f"{format_traffic_status(traffic)}"
+        )
+        if sub_url:
+            fallback += f"\n\n🔗 <b>لینک اشتراک:</b>\n<code>{html.escape(sub_url)}</code>"
+        await callback.message.answer(fallback, reply_markup=markup, parse_mode="HTML")
+        await callback.answer()
+        return
+
+    try:
+        card_data = _build_usage_card_data(order, traffic)
+        img_bytes, fmt, _ = await usage_card_mod.render_usage_card_async(
+            card_data,
+            settings=card_settings,
+            settings_version=settings_ver,
+        )
+        caption = _usage_card_caption(order, traffic, sub_url, card_settings)
+        await callback.message.answer_photo(
+            BufferedInputFile(img_bytes, filename=usage_card_mod.card_filename(order_id, fmt)),
+            caption=caption,
+            reply_markup=markup,
+            parse_mode="HTML",
+        )
+    except Exception as error:
+        logger.error(tr("card_render_fallback_log", order_id=order_id, error=error))
+        fallback = (
+            f"📊 <b>وضعیت اشتراک {html.escape(order['product_name'])}</b>\n\n"
+            f"{format_traffic_status(traffic)}"
+        )
+        if sub_url:
+            fallback += f"\n\n🔗 <b>لینک اشتراک:</b>\n<code>{html.escape(sub_url)}</code>"
+        await callback.message.answer(fallback, reply_markup=markup, parse_mode="HTML")
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("sub_refresh:"))
+async def subscription_refresh_callback(callback: CallbackQuery):
+    try:
+        order_id = int(callback.data.split(":")[1])
+    except (IndexError, ValueError):
+        await callback.answer("شناسه اشتراک معتبر نیست.", show_alert=True)
+        return
+    order = _load_order_usage_row(order_id, callback.from_user.id)
+    if order is None:
+        await callback.answer(tr("card_not_found"), show_alert=True)
+        return
+    if not order["xui_email"] or not order["category_id"] or not order["base_url"]:
+        await callback.answer("برای این اشتراک اطلاعات مصرف پنل در دسترس نیست.", show_alert=True)
+        return
+    try:
+        traffic = await panel_client(order).get_traffic(order["xui_email"])
+    except XUIError as error:
+        await callback.answer(str(error), show_alert=True)
+        return
+    except Exception as error:
+        logger.exception("Failed refreshing traffic for order %s: %s", order_id, error)
+        await callback.answer("بروزرسانی مصرف با خطا مواجه شد.", show_alert=True)
+        return
+
+    sub_url = str(order["subscription_url"] or order["delivered_config"] or "").strip()
+    card_settings, settings_ver = usage_card_mod.load_card_settings_from_db(get_bot_setting, brand_name)
+    markup = _usage_card_keyboard(order_id, sub_url)
+    caption = _usage_card_caption(order, traffic, sub_url, card_settings)
+
+    if card_settings.enabled and callback.message and callback.message.photo:
+        try:
+            card_data = _build_usage_card_data(order, traffic)
+            img_bytes, fmt, _ = await usage_card_mod.render_usage_card_async(
+                card_data,
+                settings=card_settings,
+                settings_version=settings_ver,
+                force_refresh=True,
+            )
+            media = InputMediaPhoto(
+                media=BufferedInputFile(img_bytes, filename=usage_card_mod.card_filename(order_id, fmt)),
+                caption=caption,
+                parse_mode="HTML",
+            )
+            await callback.message.edit_media(media=media, reply_markup=markup)
+            await callback.answer("🔄 بروزرسانی شد.")
+            return
+        except Exception as error:
+            err_txt = str(error).lower()
+            if "message is not modified" in err_txt:
+                await callback.answer(tr("card_refresh_unchanged"))
+                return
+            logger.warning("edit_message_media failed for order %s: %s", order_id, error)
+
+    # Fallback when message wasn't a photo or card is disabled
+    fallback = (
         f"📊 <b>وضعیت اشتراک {html.escape(order['product_name'])}</b>\n\n"
-        f"{format_traffic_status(traffic)}",
+        f"{format_traffic_status(traffic)}"
+    )
+    if sub_url:
+        fallback += f"\n\n🔗 <b>لینک اشتراک:</b>\n<code>{html.escape(sub_url)}</code>"
+    await callback.message.answer(fallback, reply_markup=markup, parse_mode="HTML")
+    await callback.answer("🔄 بروزرسانی شد.")
+
+
+@dp.callback_query(F.data.startswith("sub_qr:"))
+async def subscription_qr_callback(callback: CallbackQuery):
+    try:
+        order_id = int(callback.data.split(":")[1])
+    except (IndexError, ValueError):
+        await callback.answer("شناسه اشتراک معتبر نیست.", show_alert=True)
+        return
+    order = _load_order_usage_row(order_id, callback.from_user.id)
+    if order is None:
+        await callback.answer(tr("card_not_found"), show_alert=True)
+        return
+    sub_url = str(order["subscription_url"] or order["delivered_config"] or "").strip()
+    if not sub_url:
+        await callback.answer("لینک اشتراکی برای ساخت QR ثبت نشده است.", show_alert=True)
+        return
+    qr_bytes = await usage_card_mod.generate_qr_png_async(sub_url)
+    await callback.message.answer_photo(
+        BufferedInputFile(qr_bytes, filename=f"sub_{order_id}_qr.png"),
+        caption=tr("card_qr_caption", service=html.escape(str(order["product_name"] or ""))),
         parse_mode="HTML",
     )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("sub_copy:"))
+async def subscription_copy_callback(callback: CallbackQuery):
+    try:
+        order_id = int(callback.data.split(":")[1])
+    except (IndexError, ValueError):
+        await callback.answer("شناسه اشتراک معتبر نیست.", show_alert=True)
+        return
+    order = _load_order_usage_row(order_id, callback.from_user.id)
+    if order is None:
+        await callback.answer(tr("card_not_found"), show_alert=True)
+        return
+    sub_url = str(order["subscription_url"] or order["delivered_config"] or "").strip()
+    if not sub_url:
+        await callback.answer("لینک اشتراک ثبت نشده است.", show_alert=True)
+        return
+    await callback.message.answer(
+        f"🔗 <b>لینک اشتراک (برای کپی روی آن بزنید):</b>\n<code>{html.escape(sub_url)}</code>",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("sub_renew:"))
+async def subscription_renew_callback(callback: CallbackQuery):
+    await buy_start(callback.message, actor=callback.from_user)
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "sub_back")
+async def subscription_back_callback(callback: CallbackQuery):
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await my_subscriptions_handler(callback.message, actor=callback.from_user)
     await callback.answer()
 
 
