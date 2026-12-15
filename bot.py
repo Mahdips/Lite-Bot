@@ -42,6 +42,8 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     FSInputFile,
     BufferedInputFile,
+    CopyTextButton,
+    InputMediaPhoto,
 )
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
@@ -58,6 +60,26 @@ from admin_control import (
     validate_gateway_card,
 )
 from texts import TEXTS as CENTRAL_TEXTS, t as tr
+import membership as membership_mod
+from membership import (
+    SETTING_ENABLED as MEMBERSHIP_ENABLED_KEY,
+    SETTING_CACHE_TTL as MEMBERSHIP_CACHE_TTL_KEY,
+    MembershipCache,
+    alert_rate_limiter,
+    build_channel_button_label,
+    check_user_membership,
+    format_fail_open_alert,
+    get_channel_url,
+    get_membership_alert_cooldown,
+    get_membership_cache_ttl,
+    is_membership_globally_enabled,
+    membership_cache,
+    normalize_channel_input,
+    resolve_callback_action,
+    resolve_message_action,
+    validate_channel_input,
+    verify_bot_is_channel_admin,
+)
 
 BASE_DIR = Path(__file__).parent
 # On Railway the /app tree is rebuilt on every redeploy, so persisted settings
@@ -271,7 +293,17 @@ WEB_ADMIN_HTML = ("""
 </body></html>
 """).replace("__CSS__", WEB_ADMIN_CSS).replace("__JS__", WEB_ADMIN_JS)
 
-WEB_NAV = [("dashboard", "نمای کلی", "🏠"), ("runtime", "تنظیمات", "⚙️"), ("gateways", "درگاه پرداخت", "💳"), ("backups", "بک‌آپ", "💾"), ("panels", "پنل‌ها", "🌐"), ("products", "محصولات", "🛍"), ("home", "دکمه‌های ربات", "🧩"), ("users", "کاربران", "👥")]
+WEB_NAV = [
+    ("dashboard", "نمای کلی", "🏠"),
+    ("runtime", "تنظیمات", "⚙️"),
+    ("channels", "عضویت اجباری", "📢"),
+    ("gateways", "درگاه پرداخت", "💳"),
+    ("backups", "بک‌آپ", "💾"),
+    ("panels", "پنل‌ها", "🌐"),
+    ("products", "محصولات", "🛍"),
+    ("home", "دکمه‌های ربات", "🧩"),
+    ("users", "کاربران", "👥"),
+]
 
 def sales_last_days(days: int = 7) -> list[dict]:
     """Approved revenue per day for the mini chart (Persian weekday labels)."""
@@ -760,6 +792,112 @@ async def web_admin(request: Request):
 <h2 style='margin-top:18px'>🏷 پنل نمایندگی</h2><p class='muted'>متن دکمه‌ی «پنل نمایندگی» در ربات؛ لینک پشتیبانی خودکار ته همین متن اضافه می‌شود.</p>
 <div class='field'><label>متن پنل نمایندگی (HTML ساده مجاز است)</label><textarea name='reseller_panel_text' rows='5'>{{ reseller_panel_text }}</textarea></div><div class='form-actions'><button class='btn'>ذخیره و اعمال</button></div></form></div>""").render(services=service_rows, container=IS_CONTAINER_PLATFORM, token=masked_token, ids=masked_ids, password=masked_password, support_id=os.getenv("SUPPORT_ID", ""), support_username=os.getenv("SUPPORT_USERNAME", "").lstrip("@"), reseller_panel_text=reseller_panel_text(), brand_value=get_bot_setting(BRAND_SETTING, ""))
         title="کنترل Bot و تنظیمات"
+    elif section=="channels":
+        channels = membership_mod.list_required_channels(get_db, active_only=False)
+        global_enabled = is_membership_globally_enabled(get_bot_setting)
+        cache_ttl = get_membership_cache_ttl(
+            get_bot_setting,
+            os.getenv("REQUIRED_CHANNEL_CACHE_TTL", "45"),
+        )
+        body = _JINJA.from_string("""
+<div class='card'>
+  <div class='section-head'>
+    <div>
+      <h2>📢 عضویت اجباری در کانال‌ها</h2>
+      <p class='muted'>می‌توانید چند کانال عمومی (@username) یا خصوصی (chat_id عددی + لینک دعوت) ثبت کنید. هنگام افزودن، ادمین‌بودن ربات در کانال خودکار بررسی می‌شود. ادمین‌ها معاف هستند و در خطای تلگرام سیستم fail-open عمل می‌کند تا کاربران قفل نشوند.</p>
+    </div>
+    <div>
+      {% if global_enabled %}<span class='badge'>سیستم روشن</span>{% else %}<span class='badge off'>سیستم خاموش</span>{% endif %}
+    </div>
+  </div>
+  <form method='post' action='/admin/channels/global' class='inline-bar' style='margin-top:12px'>
+    <label class='switch-row'>
+      <input type='checkbox' name='enabled' value='1' {% if global_enabled %}checked{% endif %}>
+      <span>فعال‌سازی سیستم عضویت اجباری</span>
+    </label>
+    <div class='field' style='margin:0;max-width:160px'>
+      <label>مدت کش (ثانیه، ۱۵ تا ۱۲۰)</label>
+      <input name='cache_ttl' type='number' min='15' max='120' value='{{ cache_ttl }}'>
+    </div>
+    <button class='btn'>ذخیره تنظیمات</button>
+  </form>
+</div>
+
+<div class='card'>
+  <h2>➕ افزودن کانال جدید</h2>
+  <form method='post' action='/admin/channels/add' class='form-grid'>
+    <div class='field'>
+      <label>نوع کانال</label>
+      <select name='channel_type' id='ch_type'>
+        <option value='public'>کانال عمومی (@username)</option>
+        <option value='private'>کانال خصوصی (chat_id + لینک دعوت)</option>
+      </select>
+    </div>
+    <div class='field'>
+      <label>شناسه کانال</label>
+      <input name='chat_id' required placeholder='@mychannel یا -1001234567890' dir='ltr'>
+      <div class='hint'>عمومی: @username — خصوصی: شناسه عددی مثل -1001234567890</div>
+    </div>
+    <div class='field'>
+      <label>عنوان نمایشی روی دکمه (اختیاری)</label>
+      <input name='title' maxlength='100' placeholder='مثلاً کانال اخبار سرویس'>
+    </div>
+    <div class='field'>
+      <label>لینک دعوت (الزامی برای کانال خصوصی)</label>
+      <input name='invite_link' dir='ltr' placeholder='https://t.me/+AbCdEfGhIjK'>
+    </div>
+    <div class='field'>
+      <label>ترتیب نمایش (عدد کوچکتر = بالاتر)</label>
+      <input name='sort_order' type='number' min='0' value='100'>
+    </div>
+    <div class='form-actions'>
+      <button class='btn primary'>بررسی ادمین ربات و افزودن کانال</button>
+    </div>
+  </form>
+</div>
+
+<div class='card'>
+  <h2>کانال‌های ثبت‌شده ({{ channels|length }})</h2>
+  {% if channels %}
+  <div class='table-wrap'>
+    <table>
+      <tr>
+        <th>عنوان</th>
+        <th>نوع</th>
+        <th>شناسه</th>
+        <th>لینک</th>
+        <th>ترتیب</th>
+        <th>وضعیت</th>
+        <th>عملیات</th>
+      </tr>
+      {% for c in channels %}
+      <tr>
+        <td><strong>{{ c.title }}</strong></td>
+        <td>{% if c.is_private %}<span class='badge info'>خصوصی</span>{% else %}<span class='badge'>عمومی</span>{% endif %}</td>
+        <td><code dir='ltr'>{{ c.chat_id }}</code></td>
+        <td>{% if c.invite_link %}<a href='{{ c.invite_link }}' target='_blank' rel='noopener noreferrer'>باز کردن ↗</a>{% else %}—{% endif %}</td>
+        <td>{{ c.sort_order }}</td>
+        <td>{% if c.active %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td>
+        <td>
+          <div class='actions'>
+            <form method='post' action='/admin/channels/{{ c.id }}/toggle' style='display:inline'>
+              <button class='btn secondary'>{% if c.active %}⏸ غیرفعال{% else %}✅ فعال{% endif %}</button>
+            </form>
+            <form method='post' action='/admin/channels/{{ c.id }}/delete' style='display:inline' onsubmit="return confirm('این کانال از فهرست عضویت اجباری حذف شود؟')">
+              <button class='btn danger'>🗑 حذف</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% else %}
+  <div class='empty'><div class='ic'>📢</div>هنوز هیچ کانال الزامی ثبت نشده است.</div>
+  {% endif %}
+</div>
+""").render(channels=channels, global_enabled=global_enabled, cache_ttl=cache_ttl)
+        title = "عضویت اجباری کانال‌ها"
     elif section=="gateways":
         card_number, card_owner = card_details()
         connection = get_db()
@@ -863,6 +1001,106 @@ PANEL_FORM_HTML = """<div class='card'><h2>افزودن پنل</h2><form method=
 <div class='field'><label>API Key</label><input name='api_token' type='password' required><div class='hint' data-for='xui'>توکن API از تنظیمات پنل 3x-ui.</div><div class='hint' data-for='pasarguard' hidden>کلیدی که با pg_key_ شروع می‌شود، از بخش API Keys در تنظیمات PasarGuard.</div></div>
 <div class='form-actions'><button class='btn'>ذخیره پنل</button><a href='/admin?section=panels' class='btn secondary'>انصراف</a></div></form></div>
 <script>(function(){var sel=document.getElementById('panel_type');function sync(){var t=sel.value;document.querySelectorAll('[data-for]').forEach(function(el){var on=el.getAttribute('data-for')===t;el.hidden=!on;el.querySelectorAll('input').forEach(function(i){i.disabled=!on})})}sel.addEventListener('change',sync);sync()})();</script>"""
+
+
+@app.post("/admin/channels/global")
+async def web_channels_global(request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    enabled = "1" if str(form.get("enabled") or "") in ("1", "true", "on", "yes") else "0"
+    set_bot_setting(MEMBERSHIP_ENABLED_KEY, enabled)
+    raw_ttl = str(form.get("cache_ttl") or "").strip()
+    if raw_ttl:
+        try:
+            ttl = max(15, min(120, int(raw_ttl)))
+            set_bot_setting(MEMBERSHIP_CACHE_TTL_KEY, str(ttl))
+        except ValueError:
+            pass
+    membership_cache.clear()
+    _sync_required_channel_legacy_var()
+    msg = tr("join_global_on") if enabled == "1" else tr("join_global_off")
+    return RedirectResponse(f"/admin?section=channels&flash={quote(msg)}", status_code=303)
+
+
+@app.post("/admin/channels/add")
+async def web_channels_add(request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    form = await request.form()
+    ch_type = str(form.get("channel_type") or "public").strip().lower()
+    raw_chat_id = str(form.get("chat_id") or "").strip()
+    raw_title = str(form.get("title") or "").strip()
+    raw_invite = str(form.get("invite_link") or "").strip()
+    try:
+        sort_order = max(0, int(str(form.get("sort_order") or "100").strip()))
+    except ValueError:
+        sort_order = 100
+
+    ch_input = normalize_channel_input(
+        raw_chat_id,
+        raw_title=raw_title,
+        raw_invite_link=raw_invite,
+        raw_is_private=(ch_type == "private"),
+    )
+
+    def _render_err(msg: str):
+        return RedirectResponse(f"/admin?section=channels&flash={quote(msg)}", status_code=303)
+
+    err_key = validate_channel_input(ch_input)
+    if err_key:
+        return _render_err(tr(err_key))
+
+    if bot is None:
+        return _render_err("ربات تلگرام در این حالت فعال نیست؛ بررسی ادمین‌بودن ربات ممکن نیست.")
+
+    verification = await verify_bot_is_channel_admin(bot, ch_input)
+    if not verification.ok:
+        detail = f" ({verification.error_detail})" if verification.error_detail else ""
+        return _render_err(tr(verification.error_key or "join_err_bot_not_admin") + detail)
+
+    added_id = membership_mod.add_required_channel(
+        get_db,
+        now_text,
+        chat_id=verification.chat_id,
+        title=verification.title,
+        invite_link=verification.invite_link,
+        is_private=verification.is_private,
+        active=True,
+        sort_order=sort_order,
+    )
+    if added_id is None:
+        return _render_err("این کانال قبلاً در لیست ثبت شده است.")
+
+    membership_cache.clear()
+    _sync_required_channel_legacy_var()
+    return RedirectResponse(
+        f"/admin?section=channels&flash={quote(tr('join_added_ok', title=verification.title))}",
+        status_code=303,
+    )
+
+
+@app.post("/admin/channels/{channel_id}/toggle")
+async def web_channels_toggle(channel_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    new_state = membership_mod.toggle_required_channel(get_db, now_text, channel_id)
+    if new_state is None:
+        return RedirectResponse(f"/admin?section=channels&flash={quote('کانال پیدا نشد.')}", status_code=303)
+    membership_cache.clear()
+    _sync_required_channel_legacy_var()
+    msg = tr("join_toggled_on") if new_state else tr("join_toggled_off")
+    return RedirectResponse(f"/admin?section=channels&flash={quote(msg)}", status_code=303)
+
+
+@app.post("/admin/channels/{channel_id}/delete")
+async def web_channels_delete(channel_id: int, request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    membership_mod.delete_required_channel(get_db, channel_id)
+    membership_cache.clear()
+    _sync_required_channel_legacy_var()
+    return RedirectResponse(f"/admin?section=channels&flash={quote(tr('join_deleted_ok'))}", status_code=303)
 
 
 @app.get("/admin/panel/new", response_class=HTMLResponse)
@@ -2722,54 +2960,118 @@ def get_all_admins():
     return admins
 
 
-async def is_channel_member(user_id: int) -> bool:
-    """
-    بررسی می‌کند کاربر عضو کانال اجباری است یا نه.
-    اگر کانال تنظیم نشده باشد یا خطایی رخ دهد (مثلاً ربات
-    ادمین کانال نباشد)، برای جلوگیری از قفل‌شدن کامل ربات،
-    عبور را مجاز می‌کند و خطا را لاگ می‌کند.
-    """
-
-    if not REQUIRED_CHANNEL:
-        return True
-
-    try:
-        member = await bot.get_chat_member(
-            chat_id=REQUIRED_CHANNEL,
-            user_id=user_id,
-        )
-
-        return member.status in (
-            "member",
-            "administrator",
-            "creator",
-        )
-
-    except Exception as error:
-        print(
-            "خطا در بررسی عضویت کانال:",
-            error,
-        )
-        return True
+def _sync_required_channel_legacy_var() -> None:
+    """Keep module-level REQUIRED_CHANNEL aligned with active DB channels for legacy callers/tests."""
+    global REQUIRED_CHANNEL
+    active = membership_mod.list_required_channels(get_db, active_only=True)
+    if active:
+        REQUIRED_CHANNEL = active[0]["chat_id"]
+    elif is_membership_globally_enabled(get_bot_setting):
+        REQUIRED_CHANNEL = ""
+    else:
+        REQUIRED_CHANNEL = ""
 
 
-def join_channel_keyboard():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="📢 عضویت در کانال",
-                    url=f"https://t.me/{REQUIRED_CHANNEL.lstrip('@')}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="✅ عضو شدم",
-                    callback_data="check_join",
-                )
-            ],
-        ]
+async def check_user_required_channels(
+    user_id: int,
+    *,
+    force: bool = False,
+    cache: MembershipCache | None = None,
+) -> membership_mod.MembershipCheckResult:
+    """Multi-channel membership check with TTL cache, admin exemption, and fail-open alerts."""
+    if is_admin(user_id):
+        return membership_mod.MembershipCheckResult(passed=True, missing_channels=[], failed_open_channels=[])
+
+    if not is_membership_globally_enabled(get_bot_setting):
+        return membership_mod.MembershipCheckResult(passed=True, missing_channels=[], failed_open_channels=[])
+
+    channels = membership_mod.list_required_channels(get_db, active_only=True)
+    if not channels:
+        if REQUIRED_CHANNEL:
+            channels = [{
+                "id": 0,
+                "chat_id": REQUIRED_CHANNEL,
+                "title": REQUIRED_CHANNEL.lstrip("@"),
+                "invite_link": f"https://t.me/{REQUIRED_CHANNEL.lstrip('@')}",
+                "is_private": 0,
+                "active": 1,
+            }]
+        else:
+            return membership_mod.MembershipCheckResult(passed=True, missing_channels=[], failed_open_channels=[])
+
+    ttl = get_membership_cache_ttl(
+        get_bot_setting,
+        os.getenv("REQUIRED_CHANNEL_CACHE_TTL", "45"),
     )
+    result = await check_user_membership(
+        bot,
+        user_id,
+        channels,
+        cache=cache if cache is not None else membership_cache,
+        cache_ttl=ttl,
+        force=force,
+    )
+
+    if result.failed_open_channels and bot is not None:
+        cooldown = get_membership_alert_cooldown(
+            get_bot_setting,
+            os.getenv("REQUIRED_CHANNEL_ALERT_COOLDOWN", "1800"),
+        )
+        for item in result.failed_open_channels:
+            ch = item["channel"]
+            ch_key = str(ch.get("chat_id") or ch.get("id") or "unknown")
+            if alert_rate_limiter.should_alert(ch_key, cooldown_seconds=cooldown):
+                try:
+                    await notify_admins(
+                        format_fail_open_alert(ch, item["error"]),
+                        parse_mode="HTML",
+                    )
+                except Exception as notify_err:
+                    print(f"[membership] failed to alert admins: {notify_err}", flush=True)
+
+    return result
+
+
+async def is_channel_member(user_id: int, *, force: bool = False) -> bool:
+    """
+    بررسی می‌کند کاربر عضو همه کانال‌های اجباری فعال هست یا نه.
+    شامل کش کوتاه (پیش‌فرض ۴۵ ثانیه)، معافیت ادمین و fail-open در خطاهای تلگرام.
+    """
+    result = await check_user_required_channels(user_id, force=force)
+    return result.passed
+
+
+def join_channel_keyboard(channels: list[dict] | None = None, next_action: str = "start"):
+    if channels is None:
+        channels = membership_mod.list_required_channels(get_db, active_only=True)
+        if not channels and REQUIRED_CHANNEL:
+            channels = [{
+                "id": 0,
+                "chat_id": REQUIRED_CHANNEL,
+                "title": REQUIRED_CHANNEL.lstrip("@"),
+                "invite_link": f"https://t.me/{REQUIRED_CHANNEL.lstrip('@')}",
+                "is_private": 0,
+                "active": 1,
+            }]
+    rows = []
+    for idx, ch in enumerate(channels, start=1):
+        url = get_channel_url(ch)
+        if not url:
+            continue
+        rows.append([
+            InlineKeyboardButton(
+                text=build_channel_button_label(ch, idx),
+                url=url,
+            )
+        ])
+    safe_action = (next_action or "start")[:40]
+    rows.append([
+        InlineKeyboardButton(
+            text=tr("join_btn_check"),
+            callback_data=f"check_join:{safe_action}",
+        )
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_db():
@@ -7255,12 +7557,109 @@ async def auto_approve_worker():
 
 
 # =========================================================
-# میان‌افزار عضویت اجباری در کانال
+# میان‌افزار عضویت اجباری در کانال (چندکاناله + کش + fail-open)
 # =========================================================
+
+def _membership_prompt_text() -> str:
+    return f"{tr('join_prompt_title')}\n\n{tr('join_prompt_body')}"
+
+
+async def _continue_after_join(
+    callback: CallbackQuery,
+    state: FSMContext,
+    action: str,
+) -> None:
+    """Resume the user's original action right after channel membership is verified."""
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+
+    await callback.answer(tr("join_verified_continue"))
+
+    if action == "buy":
+        actor = callback.from_user
+        if actor:
+            save_user(actor)
+        products = get_products()
+        if not products:
+            await callback.message.answer(
+                "در حال حاضر محصولی برای فروش وجود ندارد.",
+                reply_markup=get_main_keyboard(),
+            )
+            return
+        fixed = [item for item in products if not is_custom_plan(item)]
+        if len(products) == 1 and len(fixed) == 1:
+            await buy_product_for(actor, callback.message, fixed[0])
+            return
+        await callback.message.answer(
+            "🛒 <b>یکی از محصولات زیر را انتخاب کن:</b>",
+            reply_markup=products_keyboard(actor.id if actor else None),
+            parse_mode="HTML",
+        )
+        return
+    if action == "subs":
+        await my_subscriptions_handler(callback.message, actor=callback.from_user)
+        return
+    if action == "trial":
+        await free_trial_handler(callback.message, state, actor=callback.from_user)
+        return
+    if action == "account":
+        await account_handler(callback.message, actor=callback.from_user)
+        return
+    if action == "tutorials":
+        await tutorial_handler(callback.message, actor=callback.from_user)
+        return
+    if action.startswith("bp:"):
+        try:
+            product_id = int(action.split(":", 1)[1])
+        except ValueError:
+            product_id = 0
+        if product_id > 0:
+            product = get_product(product_id)
+            if product and dict(product).get("active"):
+                await buy_product_for(callback.from_user, callback.message, dict(product))
+                return
+    if action.startswith("cc:"):
+        try:
+            plan_id = int(action.split(":", 1)[1])
+        except ValueError:
+            plan_id = 0
+        if plan_id > 0:
+            plan = get_product(plan_id)
+            if plan:
+                plan_dict = dict(plan)
+                if is_custom_plan(plan_dict) and custom_plan_is_complete(plan_dict):
+                    if callback.from_user:
+                        save_user(callback.from_user)
+                    await state.clear()
+                    await state.set_state(CustomConfigStates.waiting_volume)
+                    await state.update_data(custom_plan_id=plan_dict["id"])
+                    await callback.message.answer(
+                        "🧩 <b>کانفیگ دلخواه</b>\n\n"
+                        f"قیمت: هر گیگ <b>{fa_number(plan_dict['price_per_gb'])}</b> تومان\n"
+                        f"حجم می‌تواند بین <b>{fa_number(plan_dict['volume_gb'])}</b> تا <b>{fa_number(plan_dict['max_volume_gb'])}</b> گیگ باشد.\n\n"
+                        "📊 حجم موردنظر را برحسب گیگ بفرست.\n"
+                        "مثال: 20",
+                        reply_markup=cancel_keyboard,
+                        parse_mode="HTML",
+                    )
+                    return
+
+    first_name = (callback.from_user.first_name or "") if callback.from_user else ""
+    text = welcome_text(first_name)
+    if callback.from_user and is_admin(callback.from_user.id):
+        text += "\n\n🛠 پنل مدیریت: /admin"
+    await callback.message.answer(
+        text,
+        reply_markup=get_main_keyboard(),
+        parse_mode="HTML",
+    )
+
 
 @dp.message.outer_middleware()
 async def membership_message_middleware(handler, event: Message, data):
-    if not REQUIRED_CHANNEL:
+    if not event.from_user:
         return await handler(event, data)
 
     if is_admin(event.from_user.id):
@@ -7269,13 +7668,14 @@ async def membership_message_middleware(handler, event: Message, data):
     if event.text and event.text.startswith("/start"):
         return await handler(event, data)
 
-    if await is_channel_member(event.from_user.id):
+    check = await check_user_required_channels(event.from_user.id)
+    if check.passed:
         return await handler(event, data)
 
+    next_action = resolve_message_action(event.text)
     await event.answer(
-        "⛔ <b>برای استفاده از ربات باید عضو کانال ما باشی.</b>\n\n"
-        "بعد از عضویت، روی دکمه «✅ عضو شدم» بزن:",
-        reply_markup=join_channel_keyboard(),
+        _membership_prompt_text(),
+        reply_markup=join_channel_keyboard(check.missing_channels, next_action=next_action),
         parse_mode="HTML",
     )
     return
@@ -7285,47 +7685,56 @@ async def membership_message_middleware(handler, event: Message, data):
 async def membership_callback_middleware(
     handler, event: CallbackQuery, data
 ):
-    if not REQUIRED_CHANNEL:
+    if not event.from_user:
         return await handler(event, data)
 
     if is_admin(event.from_user.id):
         return await handler(event, data)
 
-    if event.data == "check_join":
+    if event.data and (event.data == "check_join" or event.data.startswith("check_join:")):
         return await handler(event, data)
 
-    if await is_channel_member(event.from_user.id):
+    check = await check_user_required_channels(event.from_user.id)
+    if check.passed:
         return await handler(event, data)
 
+    next_action = resolve_callback_action(event.data)
+    if event.message:
+        try:
+            await event.message.answer(
+                _membership_prompt_text(),
+                reply_markup=join_channel_keyboard(check.missing_channels, next_action=next_action),
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
     await event.answer(
-        "⛔ برای استفاده از ربات باید عضو کانال باشی.",
+        tr("join_still_missing"),
         show_alert=True,
     )
     return
 
 
-@dp.callback_query(F.data == "check_join")
+@dp.callback_query(F.data.startswith("check_join"))
 async def check_join_callback(
     callback: CallbackQuery,
+    state: FSMContext,
 ):
-    if await is_channel_member(callback.from_user.id):
-        try:
-            await callback.message.delete()
-        except Exception:
-            pass
-
-        await callback.message.answer(
-            "✅ عضویت شما تأیید شد. خوش آمدی!",
-            reply_markup=get_main_keyboard(),
-        )
-
-        await callback.answer(
-            "عضویت تأیید شد."
-        )
+    next_action = resolve_callback_action(callback.data)
+    check = await check_user_required_channels(callback.from_user.id, force=True)
+    if check.passed:
+        await _continue_after_join(callback, state, next_action)
         return
 
+    # Update the inline keyboard so channels already joined disappear
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=join_channel_keyboard(check.missing_channels, next_action=next_action)
+        )
+    except Exception:
+        pass
     await callback.answer(
-        "هنوز عضو کانال نشده‌ای.",
+        tr("join_still_missing"),
         show_alert=True,
     )
 
@@ -7342,17 +7751,15 @@ async def start_handler(
     await state.clear()
     save_user(message.from_user)
 
-    if not is_admin(message.from_user.id) and not (
-        await is_channel_member(message.from_user.id)
-    ):
-        await message.answer(
-            "👋 سلام!\n\n"
-            "⛔ <b>برای استفاده از ربات باید عضو کانال ما باشی.</b>\n\n"
-            "بعد از عضویت، روی دکمه «✅ عضو شدم» بزن:",
-            reply_markup=join_channel_keyboard(),
-            parse_mode="HTML",
-        )
-        return
+    if not is_admin(message.from_user.id):
+        check = await check_user_required_channels(message.from_user.id)
+        if not check.passed:
+            await message.answer(
+                _membership_prompt_text(),
+                reply_markup=join_channel_keyboard(check.missing_channels, next_action="start"),
+                parse_mode="HTML",
+            )
+            return
 
     # Everyone sees the shop, including admins: they need to see what customers see.
     text = welcome_text(message.from_user.first_name or "")
@@ -9546,8 +9953,10 @@ async def receive_broadcast_message(
 @dp.message(F.text == "🛒 خرید اشتراک")
 async def buy_start(
     message: Message,
+    actor=None,
 ):
-    save_user(message.from_user)
+    user = actor or message.from_user
+    save_user(user)
 
     products = get_products()
 
@@ -9957,10 +10366,14 @@ async def pay_wallet_callback(
 @dp.message(F.text == "🎁 تست رایگان")
 async def free_trial_handler(
     message: Message,
+    state: FSMContext = None,
+    actor=None,
 ):
-    save_user(message.from_user)
+    user = actor or message.from_user
+    user_id = user.id
+    save_user(user)
 
-    if has_claimed_trial(message.from_user.id):
+    if has_claimed_trial(user_id):
         await message.answer(
             "⛔ شما قبلاً از تست رایگان استفاده کرده‌اید.\n"
             "هر کاربر فقط یک‌بار می‌تواند تست رایگان دریافت کند.",
@@ -9976,26 +10389,26 @@ async def free_trial_handler(
             # Reserve the single trial first: the INSERT is atomic, so racing
             # taps cannot both provision. Provisioning and delivery undo the
             # reservation if they fail, so a broken delivery never burns it.
-            if not save_trial_claim(message.from_user.id, "reserving"):
+            if not save_trial_claim(user_id, "reserving"):
                 await message.answer(
                     "⛔ شما قبلاً از تست رایگان استفاده کرده‌اید.",
                     reply_markup=get_main_keyboard(),
                 )
                 return
-            email = f"trial_{message.from_user.id}_{secrets.token_hex(3)}"
+            email = f"trial_{user_id}_{secrets.token_hex(3)}"
             try:
                 result = await provision_xui_subscription(
                     dict(category),
                     email=email,
                     days=int(trial_settings["duration_days"] or 1),
                     volume_gb=float(trial_settings["volume_gb"] or 1),
-                    telegram_id=message.from_user.id,
+                    telegram_id=user_id,
                 )
                 links = result["links"]
                 if not links:
                     raise XUIError("پنل لینکی برنگرداند.")
                 await send_subscription_to_user(
-                    message.from_user.id,
+                    user_id,
                     title="🎁 تست رایگان شما فعال شد!",
                     links=links,
                     product_name="تست رایگان",
@@ -10004,7 +10417,7 @@ async def free_trial_handler(
                 )
                 connection = get_db()
                 try:
-                    connection.execute("UPDATE trial_claims SET config = ? WHERE telegram_id = ?", ("\n".join(links), message.from_user.id))
+                    connection.execute("UPDATE trial_claims SET config = ? WHERE telegram_id = ?", ("\n".join(links), user_id))
                     connection.commit()
                 finally:
                     connection.close()
@@ -10020,7 +10433,7 @@ async def free_trial_handler(
                 # is released and the just-created panel user is removed. A
                 # broken delivery must never burn the one trial a user gets,
                 # and the manual-stock fallback must not double-provision.
-                release_trial_claim(message.from_user.id)
+                release_trial_claim(user_id)
                 panel_trial_failed = True
                 try:
                     await remove_orphan_client(panel_client(dict(category)), email)
@@ -10043,7 +10456,7 @@ async def free_trial_handler(
         return
 
     try:
-        result = await claim_trial(message.from_user.id)
+        result = await claim_trial(user_id)
 
     except Exception as error:
         print(
@@ -10557,15 +10970,18 @@ async def reject_order_callback(
 @dp.message(F.text == "📦 اشتراک‌های من")
 async def my_subscriptions_handler(
     message: Message,
+    actor=None,
 ):
-    save_user(message.from_user)
+    user = actor or message.from_user
+    user_id = user.id
+    save_user(user)
 
     orders = get_user_approved_orders(
-        message.from_user.id
+        user_id
     )
 
     trial_claim = get_user_trial_claim(
-        message.from_user.id
+        user_id
     )
 
     if not orders and not trial_claim:
@@ -10650,6 +11066,7 @@ async def subscription_traffic_callback(callback: CallbackQuery):
 @dp.message(F.text == "📚 آموزش اتصال")
 async def tutorial_handler(
     message: Message,
+    actor=None,
 ):
     await message.answer(
         "📚 <b>آموزش اتصال</b>\n\n"
@@ -10813,24 +11230,27 @@ async def support_handler(
 @dp.message(F.text == "👤 حساب کاربری")
 async def account_handler(
     message: Message,
+    actor=None,
 ):
-    save_user(message.from_user)
+    user = actor or message.from_user
+    user_id = user.id
+    save_user(user)
 
     username = (
-        f"@{message.from_user.username}"
-        if message.from_user.username
+        f"@{user.username}"
+        if user.username
         else "بدون یوزرنیم"
     )
 
-    user = get_user(message.from_user.id)
-    balance = float(user["balance"]) if user else 0.0
+    user_row = get_user(user_id)
+    balance = float(user_row["balance"]) if user_row else 0.0
 
     await message.answer(
         "👤 <b>حساب کاربری</b>\n\n"
         f"🆔 آیدی: "
-        f"<code>{message.from_user.id}</code>\n"
+        f"<code>{user_id}</code>\n"
         f"👤 نام: "
-        f"{html.escape(message.from_user.first_name or '')}\n"
+        f"{html.escape(user.first_name or '')}\n"
         f"🔗 یوزرنیم: "
         f"{html.escape(username)}\n\n"
         f"👛 موجودی کیف پول: "
