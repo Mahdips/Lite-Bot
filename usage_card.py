@@ -211,6 +211,32 @@ def _has_arabic_or_persian(text: str) -> bool:
     return False
 
 
+# Code points that never change BiDi ordering (digits, decimal/thousands
+# separators, arithmetic signs, Tatweel and ZWNJ). A string made only of these
+# is a plain number or date and must keep left-to-right glyph order.
+_NON_LETTER_ARABIC = frozenset(
+    {0x066A, 0x066B, 0x066C, 0x066D, 0x06DD, 0x06E9, 0x06EE, 0x06EF, 0x200C}
+    | set(range(0x0660, 0x066A))  # Arabic-Indic digits ٠-٩
+    | set(range(0x06F0, 0x06FA))  # Persian digits ۰-۹
+)
+
+
+def _needs_rtl_direction(text: str) -> bool:
+    """True only when ``text`` contains Arabic/Persian *letters*.
+
+    Persian digits and ``٫`` sit inside the Arabic block too, so a pure number
+    such as ``۳۷٫۵`` or a date like ``۱۴۰۴/۱۰/۱۲`` must not be forced RTL: that
+    would mirror the digit order and misplace the separators.
+    """
+    for ch in text:
+        code = ord(ch)
+        if code in _NON_LETTER_ARABIC:
+            continue
+        if 0x0600 <= code <= 0x06FF or 0x0750 <= code <= 0x077F or 0xFB50 <= code <= 0xFDFF or 0xFE70 <= code <= 0xFEFF:
+            return True
+    return False
+
+
 # Pillow is built with libraqm (HarfBuzz + FriBiDi) in every target environment,
 # so it shapes Arabic script and reorders BiDi itself when direction="rtl" is
 # passed. Pre-shaping with arabic_reshaper/python-bidi on top of that applies
@@ -221,7 +247,7 @@ _HAS_RAQM = features.check("raqm")
 
 def _text_kwargs(text: str) -> dict[str, Any]:
     """Keyword arguments that make Pillow shape/bi-di ``text`` correctly."""
-    if _HAS_RAQM and _has_arabic_or_persian(text):
+    if _HAS_RAQM and _needs_rtl_direction(text):
         return {"direction": "rtl", "language": "fa"}
     return {}
 
@@ -867,12 +893,16 @@ def render_usage_card(
         canvas.alpha_composite(logo_im, (W - margin - logo_sz, header_cy - logo_sz // 2))
         brand_title = (st.brand_name or "").strip()
         if brand_title:
-            f_brand = _load_font(34 * S, bold=True)
+            brand_shaped = shape_rtl(truncate_text(brand_title, 26))
+            brand_right_x = W - margin - logo_sz - 20 * S
+            brand_min_x = (margin + 180 * S) if st.show_lang_chip else (margin + 24 * S)
+            brand_max_w = max(140 * S, brand_right_x - brand_min_x)
+            f_brand = _fit_font(draw, brand_shaped, brand_max_w, 34, 20, bold=True, scale=S)
             _draw_text_right(
                 draw,
-                W - margin - logo_sz - 20 * S,
+                brand_right_x,
                 header_cy,
-                shape_rtl(truncate_text(brand_title, 26)),
+                brand_shaped,
                 f_brand,
                 (235, 246, 255, 240),
             )
@@ -1027,8 +1057,11 @@ def render_usage_card(
             f_big = _load_font(112 * S if len(big_val) <= 5 else 92 * S, bold=True)
         f_unit = _load_font(34 * S, bold=False)
 
-    _draw_text_centered(draw, ring_cx, ring_cy - 26 * S, big_val, f_big, (248, 252, 255, 255))
     inner_r = int(ring_r - ring_stroke * 0.85)
+    big_val_max_w = inner_r * 1.72
+    big_val_start = 150 if is_unlimited_volume else (128 if remaining_b <= 0.0 else 124)
+    f_big = _fit_font(draw, big_val, big_val_max_w, big_val_start, 72, bold=True, scale=S)
+    _draw_text_centered(draw, ring_cx, ring_cy - 26 * S, big_val, f_big, (248, 252, 255, 255))
     big_unit_max_w = inner_r * 1.65
     f_unit = _fit_font(draw, big_unit, big_unit_max_w, 34, 24, bold=False, scale=S)
     _draw_text_centered(draw, ring_cx, ring_cy + 78 * S, big_unit, f_unit, (176, 206, 224, 225))

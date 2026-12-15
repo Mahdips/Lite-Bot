@@ -300,6 +300,41 @@ def test_short_ttl_cache_and_async_executor():
     assert len(b4) > 10_000
 
 
+def test_text_shaping_fit_font_and_non_overlapping_geometry():
+    from PIL import ImageDraw
+
+    assert uc._HAS_RAQM is True
+    # Logical Persian stays unshaped for Raqm; pure numbers/dates do not force RTL direction
+    assert uc.shape_rtl("گیگ باقی‌مانده") == "گیگ باقی‌مانده"
+    assert uc._text_kwargs("۳۷٫۵") == {}
+    assert uc._text_kwargs("۱۴۰۴/۱۰/۱۲") == {}
+    assert uc._text_kwargs("∞") == {}
+    assert uc._text_kwargs("گیگ باقی‌مانده") == {"direction": "rtl", "language": "fa"}
+    assert uc._text_kwargs("۱۲٫۵ گیگ") == {"direction": "rtl", "language": "fa"}
+    assert uc._text_kwargs("سلام mahdi_vip") == {"direction": "rtl", "language": "fa"}
+
+    # _fit_font shrinks long text inside max_width without exceeding bounds
+    S = uc.RENDER_SCALE
+    canvas = Image.new("RGBA", (uc.FINAL_W * S, 400), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    long_text = uc.shape_rtl("سلام VeryLongEnglishUsernameWithoutSpaces1234567890")
+    max_w = 600 * S
+    fitted = uc._fit_font(draw, long_text, max_w, 44, 20, bold=True, scale=S)
+    bb = uc._text_bbox(draw, long_text, fitted)
+    assert (bb[2] - bb[0]) <= max_w
+
+    # Verify ring big_val & big_unit and stats rows never vertically collide
+    for val_text, start_sz in [("۳۷٫۵", 124), ("۱۲۳۴٫۵", 124), ("۰", 128), ("∞", 150)]:
+        f_v = uc._fit_font(draw, val_text, 218 * S * 1.72, start_sz, 72, bold=True, scale=S)
+        bv = uc._text_bbox(draw, val_text, f_v)
+        v_bot = -26 * S + (bv[3] - bv[1]) / 2.0
+        u_txt = uc.shape_rtl("ترابایت باقی‌مانده")
+        f_u = uc._fit_font(draw, u_txt, 218 * S * 1.65, 34, 24, bold=False, scale=S)
+        bu = uc._text_bbox(draw, u_txt, f_u)
+        u_top = 78 * S - (bu[3] - bu[1]) / 2.0
+        assert (u_top - v_bot) >= 20 * S
+
+
 def test_generate_and_verify_sample_artifacts():
     """Save reviewable sample renders into tests/artifacts/ and verify each file."""
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
