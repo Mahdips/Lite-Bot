@@ -435,6 +435,17 @@ def test_panel_server_status_async_runs_concurrently(audit_env, monkeypatch):
 # ── 10. JS DOM XSS hardening checks ──────────────────────────────────────────
 
 
+def test_usage_card_uses_raqm_native_rtl_without_double_shaping():
+    import usage_card as uc
+
+    assert uc._HAS_RAQM is True
+    # Logical Persian must NOT be pre-reversed or converted to Presentation Forms when Raqm is active
+    assert uc.shape_rtl("گیگ باقی‌مانده") == "گیگ باقی‌مانده"
+    assert uc.shape_rtl("مصرف‌شده") == "مصرف‌شده"
+    assert uc._text_kwargs("گیگ باقی‌مانده") == {"direction": "rtl", "language": "fa"}
+    assert uc._text_kwargs("37.5") == {}
+
+
 def test_js_dom_xss_hardening(audit_env):
     assert "msg.textContent=String(message)" in bot.WEB_ADMIN_JS
     assert "initCsrfFetch" in bot.WEB_ADMIN_JS

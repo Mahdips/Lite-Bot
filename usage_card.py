@@ -36,7 +36,7 @@ import arabic_reshaper
 import jdatetime
 import qrcode
 from bidi.algorithm import get_display
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, features
 
 from texts import t as tr
 
@@ -211,6 +211,21 @@ def _has_arabic_or_persian(text: str) -> bool:
     return False
 
 
+# Pillow is built with libraqm (HarfBuzz + FriBiDi) in every target environment,
+# so it shapes Arabic script and reorders BiDi itself when direction="rtl" is
+# passed. Pre-shaping with arabic_reshaper/python-bidi on top of that applies
+# shaping and reordering twice, which breaks glyph joining and produces the
+# overlapping, scrambled letters seen on the cards.
+_HAS_RAQM = features.check("raqm")
+
+
+def _text_kwargs(text: str) -> dict[str, Any]:
+    """Keyword arguments that make Pillow shape/bi-di ``text`` correctly."""
+    if _HAS_RAQM and _has_arabic_or_persian(text):
+        return {"direction": "rtl", "language": "fa"}
+    return {}
+
+
 def _strip_unrenderable_emoji(text: str) -> str:
     """Keep Latin, Persian/Arabic, digits, punctuation; replace common emoji with safe text or strip unsupported glyphs."""
     # Vazirmatn supports Latin, Arabic/Persian, digits, and standard symbols, not color emoji.
@@ -228,11 +243,16 @@ def _strip_unrenderable_emoji(text: str) -> str:
 
 
 def shape_rtl(text: str) -> str:
-    """Shape Persian/Arabic text and apply BiDi ordering for Pillow rendering."""
+    """Return text ready for Pillow to shape as RTL.
+
+    With libraqm, the logical (unshaped) string is returned unchanged and the
+    caller passes the result of :func:`_text_kwargs` to ``draw.text``. Only on a
+    Pillow without Raqm do we fall back to manual reshaping and reordering.
+    """
     if not text:
         return ""
     clean = _strip_unrenderable_emoji(str(text))
-    if _has_arabic_or_persian(clean):
+    if not _HAS_RAQM and _has_arabic_or_persian(clean):
         reshaped = arabic_reshaper.reshape(clean)
         return get_display(reshaped)
     return clean
@@ -661,26 +681,52 @@ def _draw_liquid_ring_gauge(
     canvas.alpha_composite(disc, (cx - c, cy - c))
 
 
+def _text_bbox(draw: ImageDraw.ImageDraw, text: str, font) -> tuple[float, float, float, float]:
+    return draw.textbbox((0, 0), text, font=font, **_text_kwargs(text))
+
+
+def _fit_font(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    max_width: float,
+    start_size: int,
+    min_size: int,
+    *,
+    bold: bool = False,
+    scale: int = RENDER_SCALE,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Shrink font size until rendered text fits within ``max_width``."""
+    sz = start_size
+    font = _load_font(sz * scale, bold=bold)
+    while sz > min_size:
+        bb = _text_bbox(draw, text, font)
+        if (bb[2] - bb[0]) <= max_width:
+            break
+        sz -= 2
+        font = _load_font(sz * scale, bold=bold)
+    return font
+
+
 def _draw_text_centered(draw: ImageDraw.ImageDraw, cx: float, cy: float, text: str, font, fill) -> None:
-    bbox = draw.textbbox((0, 0), text, font=font)
+    bbox = _text_bbox(draw, text, font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    draw.text((cx - tw / 2.0 - bbox[0], cy - th / 2.0 - bbox[1]), text, font=font, fill=fill)
+    draw.text((cx - tw / 2.0 - bbox[0], cy - th / 2.0 - bbox[1]), text, font=font, fill=fill, **_text_kwargs(text))
 
 
 def _draw_text_right(draw: ImageDraw.ImageDraw, right_x: float, cy: float, text: str, font, fill) -> float:
-    bbox = draw.textbbox((0, 0), text, font=font)
+    bbox = _text_bbox(draw, text, font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    draw.text((right_x - tw - bbox[0], cy - th / 2.0 - bbox[1]), text, font=font, fill=fill)
+    draw.text((right_x - tw - bbox[0], cy - th / 2.0 - bbox[1]), text, font=font, fill=fill, **_text_kwargs(text))
     return tw
 
 
 def _draw_text_left(draw: ImageDraw.ImageDraw, left_x: float, cy: float, text: str, font, fill) -> float:
-    bbox = draw.textbbox((0, 0), text, font=font)
+    bbox = _text_bbox(draw, text, font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    draw.text((left_x - bbox[0], cy - th / 2.0 - bbox[1]), text, font=font, fill=fill)
+    draw.text((left_x - bbox[0], cy - th / 2.0 - bbox[1]), text, font=font, fill=fill, **_text_kwargs(text))
     return tw
 
 
@@ -834,7 +880,7 @@ def render_usage_card(
     if st.show_lang_chip:
         chip_txt = (st.lang_code or "FA").strip().upper()[:6]
         f_chip = _load_font(24 * S, bold=True)
-        bbox = draw.textbbox((0, 0), chip_txt, font=f_chip)
+        bbox = _text_bbox(draw, chip_txt, f_chip)
         cw = max(72 * S, (bbox[2] - bbox[0]) + 36 * S)
         ch = 46 * S
         chip_box = [margin, header_cy - ch // 2, margin + cw, header_cy + ch // 2]
@@ -851,7 +897,7 @@ def render_usage_card(
     greet_cy = (224 if notice_visible else 216) * S
     status_text = shape_rtl(tr(palette["status_key"]))
     f_status = _load_font(26 * S, bold=True)
-    sb = draw.textbbox((0, 0), status_text, font=f_status)
+    sb = _text_bbox(draw, status_text, f_status)
     st_w = (sb[2] - sb[0]) + 76 * S
     st_h = 56 * S
     sc = palette["status_color"]
@@ -873,16 +919,8 @@ def render_usage_card(
     max_greet_px = (W - margin) - (pill_box[2] + 24 * S)
     raw_name = truncate_text((d.username or "کاربر").strip(), 28)
     greet_raw = tr("card_greeting", name=raw_name)
-    f_greet = _load_font(44 * S, bold=True)
     greet_shaped = shape_rtl(greet_raw)
-    # Shrink font if greeting is still wider than available space
-    font_sz = 44
-    while font_sz > 26:
-        gb = draw.textbbox((0, 0), greet_shaped, font=f_greet)
-        if (gb[2] - gb[0]) <= max_greet_px:
-            break
-        font_sz -= 3
-        f_greet = _load_font(font_sz * S, bold=True)
+    f_greet = _fit_font(draw, greet_shaped, max_greet_px, 44, 24, bold=True, scale=S)
     _draw_text_right(draw, W - margin, greet_cy, greet_shaped, f_greet, (244, 250, 255, 255))
 
     # 4. Optional Notice Bar
@@ -918,12 +956,15 @@ def render_usage_card(
             [(ax + 8 * S, ay + 2 * S), (ax - 6 * S, ay + 7 * S), (ax - 2 * S, ay - 9 * S)],
             fill=(*ic_col, 235),
         )
-        f_notice = _load_font(28 * S, bold=False)
+        notice_shaped = shape_rtl(truncate_text(st.notice_text.strip(), 48))
+        notice_right_x = ic_cx - 28 * S
+        notice_max_w = max(120 * S, notice_right_x - (margin + 24 * S))
+        f_notice = _fit_font(draw, notice_shaped, notice_max_w, 28, 18, bold=False, scale=S)
         _draw_text_right(
             ndraw,
-            ic_cx - 28 * S,
+            notice_right_x,
             notice_cy,
-            shape_rtl(truncate_text(st.notice_text.strip(), 48)),
+            notice_shaped,
             f_notice,
             (215, 232, 244, 230),
         )
@@ -987,6 +1028,9 @@ def render_usage_card(
         f_unit = _load_font(34 * S, bold=False)
 
     _draw_text_centered(draw, ring_cx, ring_cy - 26 * S, big_val, f_big, (248, 252, 255, 255))
+    inner_r = int(ring_r - ring_stroke * 0.85)
+    big_unit_max_w = inner_r * 1.65
+    f_unit = _fit_font(draw, big_unit, big_unit_max_w, 34, 24, bold=False, scale=S)
     _draw_text_centered(draw, ring_cx, ring_cy + 78 * S, big_unit, f_unit, (176, 206, 224, 225))
 
     # 5b. Stats Row (3-column translucent box inside lower card)
@@ -1015,41 +1059,46 @@ def render_usage_card(
         )
 
     f_label = _load_font(26 * S, bold=False)
-    f_stat = _load_font(34 * S, bold=True)
     f_date = _load_font(23 * S, bold=False)
+    col_max_w = col_w - 28 * S
 
     # RTL column order: Right = مصرف‌شده, Middle = حجم کل, Left = اعتبار
     used_str = format_volume_compact(used_b, st.digits)
     total_str = tr("card_unlimited") if is_unlimited_volume else format_volume_compact(total_b, st.digits)
+    days_shaped = shape_rtl(days_label)
 
     # Right column: مصرف‌شده
     c_right = stats_x1 + col_w * 2.5
     _draw_text_centered(draw, c_right, stats_y1 + 54 * S, shape_rtl(tr("card_stat_used")), f_label, (168, 196, 214, 210))
-    _draw_text_centered(draw, c_right, stats_y1 + 118 * S, shape_rtl(used_str), f_stat, (242, 249, 255, 250))
+    f_used = _fit_font(draw, shape_rtl(used_str), col_max_w, 34, 22, bold=True, scale=S)
+    _draw_text_centered(draw, c_right, stats_y1 + 118 * S, shape_rtl(used_str), f_used, (242, 249, 255, 250))
 
     # Middle column: حجم کل
     c_mid = stats_x1 + col_w * 1.5
     _draw_text_centered(draw, c_mid, stats_y1 + 54 * S, shape_rtl(tr("card_stat_total")), f_label, (168, 196, 214, 210))
-    _draw_text_centered(draw, c_mid, stats_y1 + 118 * S, shape_rtl(total_str), f_stat, (242, 249, 255, 250))
+    f_total = _fit_font(draw, shape_rtl(total_str), col_max_w, 34, 22, bold=True, scale=S)
+    _draw_text_centered(draw, c_mid, stats_y1 + 118 * S, shape_rtl(total_str), f_total, (242, 249, 255, 250))
 
     # Left column: اعتبار
     c_left = stats_x1 + col_w * 0.5
     _draw_text_centered(draw, c_left, stats_y1 + 54 * S, shape_rtl(tr("card_stat_validity")), f_label, (168, 196, 214, 210))
     days_color = (*palette["danger_end"], 255) if is_expired_time else (242, 249, 255, 250)
-    _draw_text_centered(draw, c_left, stats_y1 + 112 * S, shape_rtl(days_label), f_stat, days_color)
+    f_days = _fit_font(draw, days_shaped, col_max_w, 34, 22, bold=True, scale=S)
+    _draw_text_centered(draw, c_left, stats_y1 + 112 * S, days_shaped, f_days, days_color)
     if date_label:
         _draw_text_centered(draw, c_left, stats_y1 + 168 * S, date_label, f_date, (158, 188, 208, 200))
 
     # Subtle bottom brand/status bar (clean breathing room, NO URL in image)
     footer_cy = card_y2 + 95 * S
-    f_foot = _load_font(25 * S, bold=False)
     foot_svc = (d.service_name or st.brand_name or "").strip()
     if foot_svc:
+        foot_shaped = shape_rtl(truncate_text(foot_svc, 38))
+        f_foot = _fit_font(draw, foot_shaped, W - margin * 2, 25, 18, bold=False, scale=S)
         _draw_text_centered(
             draw,
             W // 2,
             footer_cy,
-            shape_rtl(truncate_text(foot_svc, 38)),
+            foot_shaped,
             f_foot,
             (165, 195, 214, 185),
         )
