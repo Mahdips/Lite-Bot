@@ -48,9 +48,10 @@ from aiogram.types import (
 )
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
-from fastapi import FastAPI, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, Response
 from jinja2 import Environment
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from admin_control import (
@@ -108,12 +109,36 @@ app = FastAPI(title="Lite Admin", lifespan=_lifespan)
 async def no_cache_for_admin_pages(request, call_next):
     """Admin pages are rendered per request and change with every setting: a
     browser must never show a stored copy after an update. Only HTML pages are
-    marked; downloads (backups) and redirects keep their normal handling."""
+    marked; downloads (backups) and redirects keep their normal handling.
+    Also enforces CSRF protection on authenticated admin POST requests and
+    adds baseline security headers."""
+    path = request.url.path or ""
+    method = request.method.upper()
+    if (
+        method == "POST"
+        and path.startswith("/admin")
+        and path != "/admin/login"
+        and web_guard(request)
+    ):
+        ok_csrf = await _verify_csrf(request)
+        if not ok_csrf:
+            return HTMLResponse(
+                _render_error_page(
+                    403,
+                    "درخواست نامعتبر (CSRF)",
+                    tr("web_err_csrf"),
+                ),
+                status_code=403,
+            )
     response = await call_next(request)
     if response.headers.get("content-type", "").startswith("text/html"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
+
 
 WEB_SESSION_COOKIE = "lite_web_session"
 WEB_SESSIONS = {}
@@ -124,6 +149,169 @@ WEB_SESSIONS = {}
 LOGIN_MAX_ATTEMPTS = 5
 LOGIN_LOCKOUT_SECONDS = 300
 _LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+
+
+def _is_https_request(request) -> bool:
+    if os.getenv("WEB_COOKIE_SECURE", "0") == "1":
+        return True
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if proto == "https":
+        return True
+    return getattr(getattr(request, "url", None), "scheme", "") == "https"
+
+
+def _get_csrf_token(request) -> str:
+    token = request.cookies.get(WEB_SESSION_COOKIE)
+    record = WEB_SESSIONS.get(token)
+    if not isinstance(record, dict):
+        return ""
+    csrf = record.get("csrf")
+    if not csrf:
+        csrf = secrets.token_urlsafe(24)
+        record["csrf"] = csrf
+    return csrf
+
+
+def _safe_compare(a: str, b: str) -> bool:
+    try:
+        return secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def _extract_csrf_from_raw_body(content_type: str, raw_body: bytes) -> str:
+    if not raw_body:
+        return ""
+    ct = (content_type or "").lower()
+    if "application/x-www-form-urlencoded" in ct:
+        try:
+            from urllib.parse import parse_qs
+
+            parsed = parse_qs(raw_body.decode("utf-8", errors="ignore"), keep_blank_values=False)
+            vals = parsed.get("csrf_token") or []
+            return str(vals[0]).strip() if vals else ""
+        except Exception:
+            return ""
+    if "multipart/form-data" in ct:
+        try:
+            match = re.search(
+                rb'name=["\']csrf_token["\']\r?\n\r?\n([^\r\n]+)',
+                raw_body,
+            )
+            if match:
+                return match.group(1).decode("utf-8", errors="ignore").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+async def _verify_csrf(request) -> bool:
+    token = request.cookies.get(WEB_SESSION_COOKIE)
+    record = WEB_SESSIONS.get(token)
+    if not isinstance(record, dict):
+        return False
+    # 1. A cross-site browser request is rejected no matter what it carries.
+    sfs = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sfs and sfs not in ("same-origin", "none"):
+        return False
+    expected_origin = f"{request.url.scheme}://{request.url.netloc}".lower()
+    origin = (request.headers.get("origin") or "").strip().lower()
+    if origin and origin != expected_origin:
+        return False
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        parsed = urlsplit(referer)
+        if parsed.scheme and parsed.netloc and f"{parsed.scheme}://{parsed.netloc}".lower() != expected_origin:
+            return False
+    # 2. Sessions created by POST /admin/login carry a token that MUST match.
+    expected = str(record.get("csrf") or "")
+    header_tok = (request.headers.get("x-csrf-token") or "").strip()
+    form_tok = ""
+    content_type = (request.headers.get("content-type") or "").lower()
+    if (
+        "application/x-www-form-urlencoded" in content_type
+        or "multipart/form-data" in content_type
+    ):
+        try:
+            raw_body = await request.body()
+        except Exception:
+            raw_body = b""
+        form_tok = _extract_csrf_from_raw_body(content_type, raw_body)
+    presented = header_tok or form_tok
+    if expected:
+        # Real session: a missing token is a CSRF attempt, not a legacy client.
+        return bool(presented) and _safe_compare(presented, expected)
+    # 3. Legacy record without a token: only accept when no token was sent at all.
+    return not presented
+
+
+_CSRF_FORM_RE = re.compile(
+    r"(<form\b[^>]*\bmethod\s*=\s*['\"]?post['\"]?[^>]*>)",
+    re.IGNORECASE,
+)
+
+
+def _inject_csrf_inputs(html_body: str, csrf_token: str) -> str:
+    if not csrf_token or not html_body:
+        return html_body
+    hidden = f'<input type="hidden" name="csrf_token" value="{html.escape(csrf_token, quote=True)}">'
+
+    def _repl(match):
+        tag = match.group(1)
+        return tag + hidden
+
+    return _CSRF_FORM_RE.sub(_repl, html_body)
+
+
+def _render_error_page(status_code: int, title: str, detail: str) -> str:
+    """Standalone styled page for 403/404/500 responses; never leaks a traceback."""
+    safe_title = html.escape(str(title))
+    safe_detail = html.escape(str(detail))
+    safe_back = html.escape(tr("web_back_dashboard"))
+    code = int(status_code)
+    return (
+        "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<link rel='icon' type='image/svg+xml' href='{BRAND_LOGO_URI}'>"
+        f"<title>{code} · {safe_title}</title>"
+        "<style>@font-face{font-family:'Vazirmatn';src:url('/assets/fonts/Vazirmatn-Regular.ttf') format('truetype');font-weight:400;font-display:swap}"
+        "@font-face{font-family:'Vazirmatn';src:url('/assets/fonts/Vazirmatn-Bold.ttf') format('truetype');font-weight:700;font-display:swap}"
+        ":root{color-scheme:light dark;--bg:#f4f7fb;--card:#ffffff;--line:rgba(15,23,42,.12);--text:#0f172a;--muted:#64748b;--accent:#2596ff;--accent-ink:#ffffff}"
+        "@media(prefers-color-scheme:dark){:root{--bg:#07131f;--card:rgba(16,34,54,.72);--line:rgba(255,255,255,.16);--text:#eef6ff;--muted:#9cb8cf;--accent:#38e8ff;--accent-ink:#061420}}"
+        "*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;"
+        "font-family:'Vazirmatn',Tahoma,sans-serif;background:radial-gradient(900px 500px at 15% 0%,rgba(56,232,255,.16),transparent 55%),var(--bg);color:var(--text)}"
+        ".box{max-width:460px;width:100%;background:var(--card);border:1px solid var(--line);"
+        "border-radius:20px;padding:28px;backdrop-filter:blur(18px);text-align:center;box-shadow:0 20px 60px -24px rgba(0,0,0,.35)}"
+        "h1{margin:0 0 8px;font-size:48px;color:var(--accent)}h2{margin:0 0 10px;font-size:18px}p{margin:0 0 20px;color:var(--muted);font-size:14px;line-height:1.9}"
+        "a{display:inline-block;padding:10px 20px;border-radius:10px;background:var(--accent);"
+        "color:var(--accent-ink);text-decoration:none;font-weight:700}</style></head>"
+        f"<body><div class='box'><h1>{code}</h1><h2>{safe_title}</h2><p>{safe_detail}</p>"
+        f"<a href='/admin'>{safe_back}</a></div></body></html>"
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def web_http_exception_handler(request: Request, exc: StarletteHTTPException):
+    path = request.url.path or ""
+    if path.startswith("/admin") or path == "/":
+        if exc.status_code == 404:
+            return HTMLResponse(
+                _render_error_page(404, tr("web_err_404_title"), tr("web_err_404_body")),
+                status_code=404,
+            )
+        detail = exc.detail if isinstance(exc.detail, str) and exc.detail else tr("web_err_500_body")
+        title = tr("web_err_404_title") if exc.status_code == 404 else f"خطای {exc.status_code}"
+        return HTMLResponse(_render_error_page(exc.status_code, title, detail), status_code=exc.status_code)
+    return HTMLResponse(str(exc.detail), status_code=exc.status_code)
+
+
+@app.exception_handler(Exception)
+async def web_unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled web error on %s %s: %s", request.method, request.url.path, exc)
+    return HTMLResponse(
+        _render_error_page(500, tr("web_err_500_title"), tr("web_err_500_body")),
+        status_code=500,
+    )
 
 
 def _login_blocked(client_ip: str) -> bool:
@@ -147,131 +335,166 @@ WEB_SESSION_TTL = 60 * 60 * 8
 # attacker-controlled (a Telegram user's first_name is stored on /start).
 _JINJA = Environment(autoescape=True)
 
-WEB_ADMIN_CSS = r""":root{--bg:#f6f7f9;--surface:#fff;--line:#e6e8ec;--line-2:#d5d9df;--text:#16181d;--muted:#667085;--muted-2:#98a2b3;--accent:#2563eb;--accent-soft:#eff4ff;--ok:#12805c;--ok-soft:#e8f6f0;--danger:#c4323f;--danger-soft:#fdecee;--warn:#b45309;--radius:10px;--font:'Vazirmatn',Tahoma,'Segoe UI',sans-serif}
-*{box-sizing:border-box}html{color-scheme:light}body{margin:0;min-height:100vh;font-family:var(--font);color:var(--text);background:var(--bg);font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
+_ALLOWED_FONT_FILES = {
+    "Vazirmatn-Regular.ttf": "font/ttf",
+    "Vazirmatn-Bold.ttf": "font/ttf",
+}
+
+
+@app.get("/assets/fonts/{filename}")
+async def web_font_asset(filename: str):
+    media_type = _ALLOWED_FONT_FILES.get(filename)
+    if not media_type:
+        return HTMLResponse(_render_error_page(404, tr("web_err_404_title"), tr("web_err_404_body")), status_code=404)
+    font_path = BASE_DIR / "fonts" / filename
+    if not font_path.is_file():
+        return HTMLResponse(_render_error_page(404, tr("web_err_404_title"), tr("web_err_404_body")), status_code=404)
+    return FileResponse(
+        path=str(font_path),
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+WEB_ADMIN_CSS = r"""@font-face{font-family:'Vazirmatn';src:url('/assets/fonts/Vazirmatn-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:'Vazirmatn';src:url('/assets/fonts/Vazirmatn-Bold.ttf') format('truetype');font-weight:700;font-style:normal;font-display:swap}
+:root{--bg:#eef3f8;--bg-grad:radial-gradient(900px 520px at 8% -6%,rgba(37,150,255,.14),transparent 55%),radial-gradient(800px 480px at 96% 4%,rgba(61,219,192,.14),transparent 52%),var(--bg);--surface:rgba(255,255,255,.78);--surface-solid:#ffffff;--line:rgba(15,23,42,.10);--line-2:rgba(15,23,42,.18);--text:#0f172a;--muted:#475569;--muted-2:#64748b;--accent:#0284c7;--accent-2:#0d9488;--accent-soft:rgba(2,132,199,.12);--ok:#059669;--ok-soft:rgba(5,150,105,.12);--danger:#dc2626;--danger-soft:rgba(220,38,38,.11);--warn:#d97706;--radius:16px;--shadow:0 12px 34px -18px rgba(15,23,42,.22);--font:'Vazirmatn',Tahoma,'Segoe UI',sans-serif}
+*{box-sizing:border-box}html{color-scheme:light}body{margin:0;min-height:100vh;font-family:var(--font);color:var(--text);background:var(--bg-grad);background-attachment:fixed;font-size:14px;line-height:1.75;-webkit-font-smoothing:antialiased;overflow-x:hidden}
 ::selection{background:var(--accent);color:#fff}a{color:var(--accent);text-decoration:none}button{font-family:inherit;color:var(--text);background:none}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .shell{display:flex;min-height:100vh}
-.side{width:232px;flex-shrink:0;padding:20px 12px;position:sticky;top:0;height:100vh;border-left:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;z-index:20}
-.brand{display:flex;align-items:center;gap:10px;padding:6px 10px 20px;font-size:17px;font-weight:700}
-.brand .mark{width:30px;height:30px;border-radius:8px;display:block}
+.side{width:248px;flex-shrink:0;padding:20px 14px;position:sticky;top:0;height:100vh;border-left:1px solid var(--line);background:var(--surface);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);display:flex;flex-direction:column;z-index:20;overflow-y:auto}
+.brand{display:flex;align-items:center;gap:11px;padding:6px 10px 18px;font-size:17px;font-weight:700}
+.brand .mark{width:34px;height:34px;border-radius:10px;display:block;box-shadow:0 6px 16px rgba(56,232,255,.25)}
 .brand span{color:var(--muted);font-weight:400;font-size:12px;display:block}
-.nav-label{color:var(--muted-2);font-size:11px;font-weight:600;margin:10px 12px 6px}
-nav.main-nav{display:flex;flex-direction:column;gap:2px}
-nav.main-nav a{display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:8px;color:var(--muted);font-size:13.5px;font-weight:500;transition:background .12s,color .12s}
-nav.main-nav a .ic{width:18px;text-align:center;font-size:14px;opacity:.8}
-nav.main-nav a:hover{background:var(--bg);color:var(--text)}
-nav.main-nav a.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
-nav.main-nav a.logout{color:var(--danger);margin-top:12px}nav.main-nav a.logout:hover{background:var(--danger-soft)}
-.theme-switch{display:inline-flex;border:1px solid var(--line-2);border-radius:99px;padding:2px;gap:2px;text-decoration:none}
+.nav-label{color:var(--muted-2);font-size:11px;font-weight:700;margin:8px 12px 6px;letter-spacing:.02em}
+nav.main-nav{display:flex;flex-direction:column;gap:3px}
+nav.main-nav a{display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:11px;color:var(--muted);font-size:13.5px;font-weight:500;transition:background .16s,color .16s,transform .16s}
+nav.main-nav a .ic{width:19px;text-align:center;font-size:14px;opacity:.88}
+nav.main-nav a:hover{background:var(--accent-soft);color:var(--text)}
+nav.main-nav a.active{background:linear-gradient(135deg,rgba(56,232,255,.20),rgba(37,150,255,.16));color:var(--accent);font-weight:700;border:1px solid var(--line)}
+nav.main-nav a.logout{color:var(--danger);margin-top:10px}nav.main-nav a.logout:hover{background:var(--danger-soft)}
+.theme-switch{display:inline-flex;border:1px solid var(--line-2);border-radius:99px;padding:2px;gap:2px;text-decoration:none;background:var(--surface)}
 .theme-option{padding:5px 11px;border-radius:99px;font-size:11.5px;color:var(--muted);font-weight:600}
-body.dark .theme-option[data-theme-option="dark"],body:not(.dark) .theme-option[data-theme-option="light"]{background:var(--accent);color:#fff}
-nav.main-nav .logout-form{margin-top:12px}nav.main-nav button.logout{display:flex;align-items:center;gap:11px;width:100%;padding:9px 12px;border-radius:8px;background:none;border:0;color:var(--danger);font-size:13.5px;font-weight:500;cursor:pointer;font-family:inherit}nav.main-nav button.logout:hover{background:var(--danger-soft)}
+body.dark .theme-option[data-theme-option="dark"],body:not(.dark) .theme-option[data-theme-option="light"]{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#04131d}
+nav.main-nav .logout-form{margin-top:10px}nav.main-nav button.logout{display:flex;align-items:center;gap:11px;width:100%;padding:9px 12px;border-radius:11px;background:none;border:0;color:var(--danger);font-size:13.5px;font-weight:600;cursor:pointer;font-family:inherit}nav.main-nav button.logout:hover{background:var(--danger-soft)}
 .side-foot{margin-top:auto;padding:12px 10px 2px;font-size:11px;color:var(--muted-2)}
 .mobile-bar{display:none}
-.main{flex:1;min-width:0;padding:26px 30px 50px;max-width:1280px}
-.top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:20px;flex-wrap:wrap}
-.top h1{margin:0;font-size:20px;font-weight:700}.top .crumb{font-size:12px;color:var(--muted-2);margin-top:2px}
-.user-chip{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:99px;background:var(--surface);border:1px solid var(--line);font-size:12px;color:var(--muted)}
-.user-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
-.user-chip .avatar{width:24px;height:24px;border-radius:50%;background:var(--text);display:grid;place-items:center;font-size:11px;color:#fff;font-weight:700}
-.flash{display:flex;align-items:center;gap:9px;background:var(--ok-soft);border:1px solid #bfe5d6;color:var(--ok);padding:11px 14px;border-radius:var(--radius);margin-bottom:16px;font-size:13px}
-.flash:before{content:"✓";font-weight:700}.flash.err{background:var(--danger-soft);border-color:#f5c2c8;color:var(--danger)}.flash.err:before{content:"!"}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px 22px;margin-bottom:16px}
-.card h2{margin:0 0 6px;font-size:15px;font-weight:700}.card .muted{margin:0 0 14px}.muted{color:var(--muted);font-size:13px}
-.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
-.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
-.stat .ic{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;background:var(--accent-soft);font-size:13px;margin-bottom:10px}
+.main{flex:1;min-width:0;padding:26px 30px 54px;max-width:1320px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:22px;flex-wrap:wrap}
+.top h1{margin:0;font-size:21px;font-weight:700}.top .crumb{font-size:12px;color:var(--muted-2);margin-top:2px}
+.user-chip{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:99px;background:var(--surface);backdrop-filter:blur(16px);border:1px solid var(--line);font-size:12px;color:var(--muted)}
+.user-chip .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.user-chip .avatar{width:25px;height:25px;border-radius:50%;background:var(--text);display:grid;place-items:center;font-size:11px;color:var(--surface-solid);font-weight:700}
+.flash{display:flex;align-items:center;gap:9px;background:var(--ok-soft);border:1px solid rgba(5,150,105,.35);color:var(--ok);padding:11px 15px;border-radius:var(--radius);margin-bottom:16px;font-size:13px;backdrop-filter:blur(12px)}
+.flash:before{content:"✓";font-weight:700}.flash.err{background:var(--danger-soft);border-color:rgba(220,38,38,.35);color:var(--danger)}.flash.err:before{content:"!"}
+.card{background:var(--surface);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px 22px;margin-bottom:18px;box-shadow:var(--shadow)}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.card,.side,.stat,.user-chip{background:var(--surface-solid)}}
+.card h2{margin:0 0 6px;font-size:15.5px;font-weight:700}.card .muted{margin:0 0 14px}.muted{color:var(--muted);font-size:13px}
+.section-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}
+.stat{background:var(--surface);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow);transition:transform .16s,border-color .16s}
+.stat:hover{transform:translateY(-2px);border-color:var(--line-2)}
+.stat .ic{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;background:var(--accent-soft);font-size:14px;margin-bottom:10px}
 .stat small{color:var(--muted);font-size:12px}.stat b{display:block;margin-top:4px;font-size:24px;font-weight:700}
-.quick{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-.quick a{display:flex;align-items:center;gap:10px;padding:13px 15px;border-radius:var(--radius);color:var(--text);background:var(--surface);border:1px solid var(--line);font-size:13px;font-weight:600;transition:border-color .12s,background .12s}
-.quick a:hover{border-color:var(--line-2);background:var(--bg)}
-.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
-table{width:100%;border-collapse:collapse;min-width:640px}th,td{text-align:right;padding:10px 14px;font-size:13px;border-bottom:1px solid var(--line);vertical-align:middle}
-tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:600;font-size:12px;background:var(--bg);white-space:nowrap}
-tbody tr:hover{background:#fafbfc}
+.quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.quick a{display:flex;align-items:center;gap:10px;padding:13px 15px;border-radius:12px;color:var(--text);background:var(--surface);border:1px solid var(--line);font-size:13px;font-weight:600;transition:border-color .15s,transform .15s}
+.quick a:hover{border-color:var(--accent);transform:translateY(-1px)}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface);-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;min-width:600px}th,td{text-align:right;padding:10px 14px;font-size:13px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}th{color:var(--muted);font-weight:700;font-size:12px;background:rgba(148,163,184,.08);white-space:nowrap}
+tbody tr:hover{background:rgba(148,163,184,.07)}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:600;background:var(--ok-soft);color:var(--ok);white-space:nowrap}
-.badge:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.off{background:var(--danger-soft);color:var(--danger)}.badge.info{background:var(--accent-soft);color:var(--accent)}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--accent);border-radius:8px;padding:8px 14px;min-height:36px;background:var(--accent);color:#fff;font-weight:600;font-size:13px;text-decoration:none;cursor:pointer;transition:filter .12s;white-space:nowrap}
-.btn:hover{filter:brightness(.94)}.btn:disabled,.btn[disabled]{opacity:.5;cursor:not-allowed}
-.btn.secondary{background:var(--surface);color:var(--text);border-color:var(--line-2)}.btn.secondary:hover{background:var(--bg);filter:none}
-.btn.danger,.btn.btn-danger{background:var(--surface);color:var(--danger);border-color:#f0c2c8}.btn.danger:hover,.btn.btn-danger:hover{background:var(--danger-soft);filter:none}
+.badge:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}.badge.off{background:var(--danger-soft);color:var(--danger)}.badge.info{background:var(--accent-soft);color:var(--accent)}.badge.warn{background:rgba(245,158,11,.16);color:#fbbf24}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--accent);border-radius:10px;padding:8px 14px;min-height:36px;background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#04131d;font-weight:700;font-size:13px;text-decoration:none;cursor:pointer;transition:filter .14s,transform .12s;white-space:nowrap}
+.btn:hover{filter:brightness(1.06)}.btn:disabled,.btn[disabled]{opacity:.5;cursor:not-allowed}
+.btn.secondary{background:var(--surface);color:var(--text);border-color:var(--line-2)}.btn.secondary:hover{border-color:var(--accent);filter:none}
+.btn.danger,.btn.btn-danger{background:var(--danger-soft);color:var(--danger);border-color:rgba(220,38,38,.35)}.btn.danger:hover,.btn.btn-danger:hover{filter:brightness(1.08)}
 .btn.ghost{background:transparent;color:var(--muted);border:1px dashed var(--line-2)}.btn.block{width:100%}
 .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-form.form-grid{display:grid;gap:14px;max-width:560px}
+.inline-bar{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.switch-row{display:inline-flex;align-items:center;gap:8px;margin:0;cursor:pointer}
+.switch-row input[type=checkbox]{width:auto;margin:0}
+form.form-grid{display:grid;gap:14px;max-width:580px}
 label{display:block;font-size:12.5px;color:var(--muted);font-weight:600;margin-bottom:6px}.field{display:flex;flex-direction:column}
-input,select,textarea{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--line-2);padding:9px 12px;border-radius:8px;font-size:13.5px;font-family:inherit;outline:none;transition:border-color .12s,box-shadow .12s}
+input,select,textarea{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--line-2);padding:9px 12px;border-radius:10px;font-size:13.5px;font-family:inherit;outline:none;transition:border-color .15s,box-shadow .15s}
 input::placeholder{color:var(--muted-2)}input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}select{cursor:pointer}
-.hint{font-size:11.5px;color:var(--muted-2);margin-top:5px}.form-actions{display:flex;gap:8px;margin-top:4px}
-.empty{color:var(--muted);padding:30px 10px;text-align:center;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:6px}.empty .ic{font-size:24px;opacity:.5}
-pre{background:var(--bg);border:1px solid var(--line);padding:14px;border-radius:8px;line-height:1.9;overflow:auto;font-size:12.5px}
-code{font-size:12.5px;background:var(--bg);padding:2px 6px;border-radius:5px}
+select option{background:var(--surface-solid);color:var(--text)}
+.hint{font-size:11.5px;color:var(--muted-2);margin-top:5px}.form-actions{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
+.empty{color:var(--muted);padding:30px 10px;text-align:center;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:6px}.empty .ic{font-size:24px;opacity:.6}
+pre{background:rgba(0,0,0,.22);border:1px solid var(--line);padding:14px;border-radius:10px;line-height:1.9;overflow:auto;font-size:12.5px}
+code{font-size:12.5px;background:rgba(148,163,184,.14);padding:2px 6px;border-radius:6px;direction:ltr;display:inline-block}
 .note{margin-top:12px;color:var(--muted);font-size:12.5px}
-.layout-list{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}.layout-row{display:flex;align-items:center;gap:8px;min-height:58px;padding:8px;border:1px dashed var(--line-2);border-radius:8px;flex-wrap:wrap}.row-label{width:64px;color:var(--muted);font-size:11px;font-weight:700}
-.layout-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface);cursor:grab;font-size:13px}.layout-btn .handle{color:var(--muted-2)}.layout-btn.dragging{opacity:.5}
-.modal-overlay{position:fixed;inset:0;background:rgba(22,24,29,.45);display:none;align-items:center;justify-content:center;z-index:100;opacity:0;transition:opacity .15s}
+.filter-bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.filter-bar input,.filter-bar select{width:auto;min-width:150px;flex:1}
+.pager{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:14px;font-size:13px;color:var(--muted)}
+.sort-form{display:inline-flex;gap:4px;align-items:center}.sort-form input{width:62px;padding:5px 8px;min-height:30px}
+.layout-list{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}.layout-row{display:flex;align-items:center;gap:8px;min-height:58px;padding:8px;border:1px dashed var(--line-2);border-radius:10px;flex-wrap:wrap}.row-label{width:64px;color:var(--muted);font-size:11px;font-weight:700}
+.layout-btn{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);cursor:grab;font-size:13px}.layout-btn .handle{color:var(--muted-2)}.layout-btn.dragging{opacity:.5}
+.modal-overlay{position:fixed;inset:0;background:rgba(4,10,18,.62);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;z-index:100;opacity:0;transition:opacity .15s}
 .modal-overlay.show{display:flex;opacity:1}
-.modal{width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:22px;box-shadow:0 20px 50px -20px rgba(0,0,0,.35);transform:translateY(8px);transition:transform .15s}
+.modal{width:min(360px,92vw);background:var(--surface-solid);border:1px solid var(--line-2);border-radius:16px;padding:22px;box-shadow:0 20px 50px -20px rgba(0,0,0,.55);transform:translateY(8px);transition:transform .15s}
 .modal-overlay.show .modal{transform:none}
 .modal .m-ic{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:var(--danger-soft);color:var(--danger);font-size:17px;margin-bottom:12px}
 .modal h3{margin:0 0 6px;font-size:15px}.modal p{margin:0 0 18px;font-size:13px;color:var(--muted)}
 .modal .m-actions{display:flex;gap:8px}.modal .m-actions .btn{flex:1}
-.toast-stack{position:fixed;bottom:20px;left:20px;z-index:200;display:flex;flex-direction:column;gap:8px;max-width:320px}
-.toast{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border-radius:8px;background:var(--text);color:#fff;box-shadow:0 12px 30px -12px rgba(0,0,0,.4);font-size:13px;transform:translateX(-110%);opacity:0;transition:transform .22s,opacity .2s}
-.toast.show{transform:none;opacity:1}.toast .t-ic{font-weight:700}.toast.success .t-ic{color:#6ee7b7}.toast.error .t-ic{color:#fca5a5}
+.toast-stack{position:fixed;bottom:20px;left:20px;z-index:200;display:flex;flex-direction:column;gap:8px;max-width:340px}
+.toast{display:flex;align-items:flex-start;gap:9px;padding:11px 14px;border-radius:12px;background:rgba(11,26,42,.95);border:1px solid var(--line-2);color:#eef6ff;box-shadow:0 14px 34px -12px rgba(0,0,0,.6);font-size:13px;transform:translateX(-110%);opacity:0;transition:transform .22s,opacity .2s}
+.toast.show{transform:none;opacity:1}.toast .t-ic{font-weight:700}.toast.success .t-ic{color:#34d399}.toast.error .t-ic{color:#fb7185}
 .toast .t-close{margin-right:auto;cursor:pointer;color:#9ca3af;background:none;border:0;font-size:13px}
-.err-box{margin-top:12px;background:var(--danger-soft);border:1px solid #f5c2c8;color:var(--danger);padding:10px 14px;border-radius:8px;font-size:12.5px}
+.err-box{margin-top:12px;background:var(--danger-soft);border:1px solid rgba(220,38,38,.35);color:var(--danger);padding:10px 14px;border-radius:10px;font-size:12.5px}
 .toplink{font-size:13px}
-.upload-box{margin:0 0 16px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
+.upload-box{margin:0 0 16px;padding:16px;background:rgba(148,163,184,.07);border:1px solid var(--line);border-radius:12px}
 .upload-box input[type=file]{width:auto;display:inline-block;margin:8px 0 0;max-width:100%}
 .side-scrim{display:none}
-@media(max-width:1080px){.grid{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:900px){.main{padding:22px}}
-@media(max-width:720px){.shell{flex-direction:column}.side{position:fixed;right:0;top:0;width:260px;height:100vh;transform:translateX(100%);transition:transform .2s;border-left:1px solid var(--line)}.side.open{transform:none}.side-scrim{display:block;position:fixed;inset:0;background:rgba(22,24,29,.4);z-index:15;opacity:0;pointer-events:none;transition:opacity .2s}.side-scrim.show{opacity:1;pointer-events:auto}.mobile-bar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;position:sticky;top:0;z-index:10;background:var(--surface);border-bottom:1px solid var(--line)}.mobile-bar .brand{padding:0;font-size:15px}.mobile-bar .mark{width:26px;height:26px;font-size:12px}.burger{width:36px;height:36px;border-radius:8px;border:1px solid var(--line-2);background:var(--surface);cursor:pointer;font-size:16px}.main{padding:18px 16px 40px}.quick{grid-template-columns:1fr}.top h1{font-size:18px}}
-@media(max-width:520px){.grid{grid-template-columns:1fr}.form-actions{flex-direction:column}.form-actions .btn{width:100%}}
-@media(prefers-reduced-motion:reduce){*{animation-duration:.001ms!important;transition-duration:.001ms!important}}
-/* Button tones: the same shape, different meaning. */
-.btn-success{background:var(--ok);border-color:var(--ok);color:#fff}.btn-success:hover{filter:brightness(.94)}
-.btn-danger{background:var(--surface);border-color:#f0c2c8;color:var(--danger)}.btn-danger:hover{background:var(--danger-soft);filter:none}
-.btn-warn{background:var(--surface);border-color:#ecd9b0;color:var(--warn)}.btn-warn:hover{filter:brightness(.97)}
-.btn-info{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}.btn-info:hover{filter:brightness(.97)}
-/* Dark mode: same layout, different palette. */
-body.dark{--bg:#0f1115;--surface:#171a20;--line:#262b33;--line-2:#333a45;--text:#e8eaf0;--muted:#9aa3b2;--muted-2:#6b7382;--accent:#5b8def;--accent-soft:#1c2740;--ok:#2f9e6e;--ok-soft:#13291f;--danger:#e05c68;--danger-soft:#2b1518;--warn:#d29a3a}
+/* Dark glassmorphic theme (default) */
+body.dark{color-scheme:dark;--bg:#07131f;--bg-grad:radial-gradient(1000px 560px at 6% -8%,rgba(56,232,255,.17),transparent 55%),radial-gradient(880px 520px at 96% 6%,rgba(37,150,255,.18),transparent 52%),radial-gradient(700px 500px at 50% 108%,rgba(61,219,192,.12),transparent 55%),#07131f;--surface:rgba(16,34,54,.62);--surface-solid:#0f2236;--line:rgba(255,255,255,.11);--line-2:rgba(255,255,255,.18);--text:#eef6ff;--muted:#9cb8cf;--muted-2:#6f8da6;--accent:#38e8ff;--accent-2:#2596ff;--accent-soft:rgba(56,232,255,.14);--ok:#22c55e;--ok-soft:rgba(34,197,94,.15);--danger:#fb7185;--danger-soft:rgba(251,113,133,.15);--warn:#fbbf24;--shadow:0 16px 40px -20px rgba(0,0,0,.65)}
 body.dark .mobile-bar{background:var(--surface);border-bottom:1px solid var(--line)}
 body.dark .table-wrap{background:var(--surface)}
-body.dark tbody tr:hover{background:#1d2129}
-body.dark pre,body.dark code{background:var(--bg)}
-body.dark .modal{box-shadow:0 20px 50px -20px rgba(0,0,0,.7)}
+body.dark tbody tr:hover{background:rgba(255,255,255,.045)}
+body.dark pre,body.dark code{background:rgba(255,255,255,.07)}
+body.dark .modal{box-shadow:0 20px 50px -20px rgba(0,0,0,.75)}
+body.dark .avatar{background:var(--line-2);color:var(--text)}
 .spark{display:flex;align-items:flex-end;gap:10px;height:110px;padding:6px 0 0}
 .spark-col{display:flex;flex-direction:column;align-items:center;gap:6px;flex:1;min-width:0}
 .spark-col small{color:var(--muted);font-size:10.5px}
-.spark-bar{width:100%;max-width:34px;min-height:3px;background:var(--accent);border-radius:6px 6px 0 0;opacity:.85}
-.pill{display:inline-block;padding:2px 10px;border-radius:99px;background:var(--bg);border:1px solid var(--line-2);font-size:11.5px;color:var(--muted)}
-.pill.ok{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}
-.pill.bad{background:var(--danger-soft);border-color:var(--danger);color:var(--danger)}
-body.dark .avatar{background:var(--line-2);color:var(--text)}
-.login-box{width:min(360px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px 26px}
-.login-box h2{margin:0 0 6px;font-size:17px}.login-box p{margin:0 0 18px;color:var(--muted);font-size:13px}
+.spark-bar{width:100%;max-width:34px;min-height:4px;background:linear-gradient(180deg,var(--accent),var(--accent-2));border-radius:6px 6px 0 0;opacity:.92}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;background:rgba(148,163,184,.12);border:1px solid var(--line-2);font-size:11.5px;color:var(--muted)}
+.pill.ok{background:var(--ok-soft);border-color:rgba(34,197,94,.35);color:var(--ok)}
+.pill.bad{background:var(--danger-soft);border-color:rgba(251,113,133,.35);color:var(--danger)}
+.login-box{width:min(380px,92vw);background:var(--surface);backdrop-filter:blur(22px);border:1px solid var(--line-2);border-radius:20px;padding:30px 26px;box-shadow:var(--shadow)}
+.login-box h2{margin:0 0 6px;font-size:19px}.login-box p{margin:0 0 18px;color:var(--muted);font-size:13px}
 .login-box .mark{margin-bottom:16px}
 .login-box label{margin-bottom:6px}
-.login-box button{width:100%;margin-top:12px;border:0;border-radius:8px;padding:10px;min-height:40px;background:var(--accent);color:#fff;font-weight:600;font-size:13.5px;cursor:pointer}
-.login-box button:hover{filter:brightness(.94)}
+.login-box button{width:100%;margin-top:12px;border:0;border-radius:10px;padding:11px;min-height:42px;background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#04131d;font-weight:700;font-size:13.5px;cursor:pointer}
+.login-box button:hover{filter:brightness(1.06)}
 .login-box button#toggle-login-password{margin-top:8px;background:transparent;color:var(--muted);border:1px solid var(--line-2)}
 body.login{display:grid;place-items:center}
+@media(max-width:1080px){.grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:900px){.main{padding:22px}}
+@media(max-width:720px){.shell{flex-direction:column}.side{position:fixed;right:0;top:0;width:264px;height:100vh;transform:translateX(100%);transition:transform .22s;border-left:1px solid var(--line)}.side.open{transform:none}.side-scrim{display:block;position:fixed;inset:0;background:rgba(4,10,18,.55);z-index:15;opacity:0;pointer-events:none;transition:opacity .2s}.side-scrim.show{opacity:1;pointer-events:auto}.mobile-bar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;position:sticky;top:0;z-index:10;background:var(--surface);backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}.mobile-bar .brand{padding:0;font-size:15px}.mobile-bar .mark{width:28px;height:28px}.burger{width:36px;height:36px;border-radius:10px;border:1px solid var(--line-2);background:var(--surface);cursor:pointer;font-size:16px}.main{padding:18px 14px 44px}.quick{grid-template-columns:1fr}.top h1{font-size:18px}}
+@media(max-width:520px){.grid{grid-template-columns:1fr}.form-actions{flex-direction:column}.form-actions .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.001ms!important;transition-duration:.001ms!important}}
+.btn-success{background:var(--ok);border-color:var(--ok);color:#fff}.btn-success:hover{filter:brightness(1.06)}
+.btn-danger{background:var(--danger-soft);border-color:rgba(220,38,38,.35);color:var(--danger)}.btn-danger:hover{filter:brightness(1.06)}
+.btn-warn{background:var(--surface);border-color:rgba(245,158,11,.4);color:var(--warn)}.btn-warn:hover{filter:brightness(.97)}
+.btn-info{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}.btn-info:hover{filter:brightness(.97)}
 """
 
 WEB_ADMIN_JS = r"""
 (function(){"use strict";
 function initDrawer(){var burger=document.querySelector("[data-burger]");var side=document.querySelector(".side");var scrim=document.querySelector(".side-scrim");if(!burger||!side)return;function open(){side.classList.add("open");scrim&&scrim.classList.add("show")}function close(){side.classList.remove("open");scrim&&scrim.classList.remove("show")}burger.addEventListener("click",function(){side.classList.contains("open")?close():open()});scrim&&scrim.addEventListener("click",close);side.querySelectorAll("a").forEach(function(a){a.addEventListener("click",close)})}
 var stack;function ensureStack(){if(stack)return stack;stack=document.createElement("div");stack.className="toast-stack";document.body.appendChild(stack);return stack}
-function showToast(message,type){if(!message)return;var s=ensureStack();var el=document.createElement("div");el.className="toast "+(type==="error"?"error":"success");var icon=type==="error"?"!":"✓";el.innerHTML='<span class="t-ic">'+icon+'</span><span>'+message+'</span><button type="button" class="t-close" aria-label="بستن">✕</button>';s.appendChild(el);requestAnimationFrame(function(){el.classList.add("show")});function remove(){el.classList.remove("show");setTimeout(function(){el.remove()},250)}el.querySelector(".t-close").addEventListener("click",remove);setTimeout(remove,4200)}
+function showToast(message,type){if(!message)return;var s=ensureStack();var el=document.createElement("div");el.className="toast "+(type==="error"?"error":"success");var ic=document.createElement("span");ic.className="t-ic";ic.textContent=type==="error"?"!":"✓";var msg=document.createElement("span");msg.textContent=String(message);var cls=document.createElement("button");cls.type="button";cls.className="t-close";cls.setAttribute("aria-label","بستن");cls.textContent="✕";el.appendChild(ic);el.appendChild(msg);el.appendChild(cls);s.appendChild(el);requestAnimationFrame(function(){el.classList.add("show")});function remove(){el.classList.remove("show");setTimeout(function(){el.remove()},250)}cls.addEventListener("click",remove);setTimeout(remove,4200)}
 window.LiteToast=showToast;
 function initFlashAsToast(){var flash=document.querySelector(".flash");if(flash)showToast(flash.textContent.trim(),flash.classList.contains("err")?"error":"success")}
 function ensureModal(){var existing=document.getElementById("confirm-modal");if(existing)return existing;var overlay=document.createElement("div");overlay.className="modal-overlay";overlay.id="confirm-modal";overlay.innerHTML='<div class="modal"><div class="m-ic">!</div><h3 id="confirm-title">حذف این مورد؟</h3><p id="confirm-body">این عملیات قابل بازگشت نیست.</p><div class="m-actions"><button type="button" class="btn secondary" data-cancel>انصراف</button><button type="button" class="btn danger" data-confirm>حذف کن</button></div></div>';document.body.appendChild(overlay);return overlay}
 function initDeleteModals(){var forms=document.querySelectorAll("form[data-confirm-delete]");if(!forms.length)return;var overlay=ensureModal();var titleEl=overlay.querySelector("#confirm-title");var bodyEl=overlay.querySelector("#confirm-body");var cancelBtn=overlay.querySelector("[data-cancel]");var confirmBtn=overlay.querySelector("[data-confirm]");var pendingForm=null;function close(){overlay.classList.remove("show");pendingForm=null}forms.forEach(function(form){form.addEventListener("submit",function(e){if(form.dataset.confirmed==="1")return;e.preventDefault();pendingForm=form;titleEl.textContent=form.getAttribute("data-confirm-title")||"حذف این مورد؟";bodyEl.textContent=form.getAttribute("data-confirm-delete")||"این عملیات قابل بازگشت نیست.";overlay.classList.add("show")})});cancelBtn.addEventListener("click",close);overlay.addEventListener("click",function(e){if(e.target===overlay)close()});document.addEventListener("keydown",function(e){if(e.key==="Escape")close()});confirmBtn.addEventListener("click",function(){if(!pendingForm)return;pendingForm.dataset.confirmed="1";pendingForm.requestSubmit?pendingForm.requestSubmit():pendingForm.submit();close()})}
+function initCsrfFetch(){var meta=document.querySelector('meta[name="csrf-token"]');var tok=meta?meta.getAttribute("content"):"";if(!tok||!window.fetch)return;var origFetch=window.fetch.bind(window);window.fetch=function(input,init){init=init||{};var method=String(init.method||(input&&input.method)||"GET").toUpperCase();if(method!=="GET"&&method!=="HEAD"&&method!=="OPTIONS"){var url=typeof input==="string"?input:(input&&input.url)||"";var sameOrigin=true;if(url&&/^https?:\/\//i.test(url)){try{sameOrigin=new URL(url,window.location.href).origin===window.location.origin}catch(e){sameOrigin=false}}if(sameOrigin){var headers=new Headers(init.headers||(input&&input.headers)||undefined);if(!headers.has("X-CSRF-Token"))headers.set("X-CSRF-Token",tok);init.headers=headers}}}return origFetch(input,init)}}
+function initDoubleSubmitGuard(){document.querySelectorAll("form").forEach(function(form){if(form.dataset.noGuard==="1"||form.hasAttribute("data-confirm-delete"))return;form.addEventListener("submit",function(e){if(form.dataset.submitting==="1"){e.preventDefault();return}form.dataset.submitting="1";var btns=form.querySelectorAll("button[type=submit],button:not([type])");setTimeout(function(){btns.forEach(function(b){b.disabled=true;b.dataset.origText=b.textContent;if(b.textContent.trim().length<28)b.textContent="در حال پردازش..."})},0)})});window.addEventListener("pageshow",function(){document.querySelectorAll("form[data-submitting='1']").forEach(function(form){delete form.dataset.submitting;form.querySelectorAll("button[disabled]").forEach(function(b){b.disabled=false;if(b.dataset.origText)b.textContent=b.dataset.origText})})})}
 function initHomeLayoutDrag(){var box=document.getElementById("layout");if(!box)return;var dragEl=null;box.querySelectorAll(".layout-row").forEach(function(row){row.addEventListener("dragover",function(e){e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect="move"});row.addEventListener("drop",function(e){e.preventDefault();var target=e.target.closest(".layout-btn");if(!dragEl||target===dragEl)return;if(target&&target.parentNode===row){var rect=target.getBoundingClientRect();row.insertBefore(dragEl,(e.clientY-rect.top)>rect.height/2?target.nextSibling:target)}else{row.appendChild(dragEl)}})});box.querySelectorAll(".layout-btn").forEach(function(btn){btn.addEventListener("dragstart",function(e){dragEl=btn;if(e.dataTransfer){e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",btn.dataset.key||"")}btn.classList.add("dragging")});btn.addEventListener("dragend",function(){btn.classList.remove("dragging");dragEl=null})})}
 function initPasswordToggles(){document.querySelectorAll("input[type=password]").forEach(function(input){var button=document.createElement("button");button.type="button";button.className="btn secondary";button.style.marginTop="8px";button.textContent="نمایش رمز";button.addEventListener("click",function(){var visible=input.type==="text";input.type=visible?"password":"text";button.textContent=visible?"نمایش رمز":"مخفی‌کردن رمز"});input.parentNode.appendChild(button)})}
-document.addEventListener("DOMContentLoaded",function(){initDrawer();initFlashAsToast();initDeleteModals();initHomeLayoutDrag();initPasswordToggles()});
+document.addEventListener("DOMContentLoaded",function(){initCsrfFetch();initDrawer();initFlashAsToast();initDeleteModals();initDoubleSubmitGuard();initHomeLayoutDrag();initPasswordToggles()});
 })();
 """
 
@@ -280,13 +503,16 @@ BRAND_LOGO_URI = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5v
 
 WEB_ADMIN_HTML = ("""
 <!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" type="image/svg+xml" href="{{ logo }}"><title>{{ title }} · {{ brand }}</title><style>__CSS__</style></head><body class="{{ body_class }}">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<link rel="icon" type="image/svg+xml" href="{{ logo }}"><title>{{ title }} · {{ brand }}</title>
+<script>(function(){try{var t=localStorage.getItem('lite_theme');if(t==='light'||t==='dark'){var m=document.cookie.match(/(?:^|; )lite_theme=([^;]+)/);var c=m?decodeURIComponent(m[1]):'dark';if(t!==c){document.cookie='lite_theme='+encodeURIComponent(t)+'; path=/; max-age=31536000; SameSite=Strict';document.documentElement.className='theme-sync-'+t;location.reload();}}}catch(e){}})();</script>
+<style>__CSS__</style></head><body class="{{ body_class }}">
 <div class="mobile-bar"><div class="brand"><img class="mark" src="{{ logo }}" alt="" width="30" height="30"> {{ brand }}</div><button class="burger" data-burger aria-label="منو">☰</button></div>
 <div class="side-scrim"></div>
 <div class="shell">
 <aside class="side"><div class="brand"><img class="mark" src="{{ logo }}" alt="" width="30" height="30"><div>{{ brand }} <span>پنل مدیریت</span></div></div>
 <div class="nav-label">مدیریت سامانه</div>
-<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<form method="post" action="/admin/logout" class="logout-form"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
+<nav class="main-nav">{% for key,label,icon in nav %}<a href="/admin?section={{key}}" class="{% if section==key %}active{% endif %}"><span class="ic">{{icon}}</span>{{label}}</a>{% endfor %}<form method="post" action="/admin/logout" class="logout-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="logout"><span class="ic">⏻</span>خروج</button></form></nav>
 <div class="side-foot">{{ brand }}</div>
 </aside>
 <main class="main"><div class="top"><div><h1>{{ title }}</h1><div class="crumb">مدیریت / {{ title }}</div></div><div class="user-chip"><a class="theme-switch" href="/admin/toggle-theme?section=/admin?section={{ section }}"><span class="theme-option" data-theme-option="light">☀️ روشن</span><span class="theme-option" data-theme-option="dark">🌙 تیره</span></a><div class="avatar">A</div><span class="dot"></span> پنل مدیریت</div></div>
@@ -300,6 +526,7 @@ WEB_ADMIN_HTML = ("""
 
 WEB_NAV = [
     ("dashboard", "نمای کلی", "🏠"),
+    ("orders", "سفارش‌ها", "🧾"),
     ("runtime", "تنظیمات", "⚙️"),
     ("channels", "عضویت اجباری", "📢"),
     ("discounts", "کد تخفیف", "🏷"),
@@ -334,14 +561,14 @@ def sales_last_days(days: int = 7) -> list[dict]:
     return result
 
 
+_PANEL_STATUS_CACHE: tuple[float, str, tuple, list[dict]] | None = None
+
+
 def panel_server_status(timeout: float = 2.5) -> list[dict]:
     """One liveness probe per active panel; results are honest and cached briefly."""
-    cached = getattr(panel_server_status, "_cache", None)
-    import time as _time
-    if cached and _time.time() - cached[0] < 60:
-        return cached[1]
-    import httpx as _httpx
-    results = []
+    global _PANEL_STATUS_CACHE
+    if hasattr(panel_server_status, "_cache") and panel_server_status._cache is None:
+        _PANEL_STATUS_CACHE = None
     connection = get_db()
     try:
         rows = connection.execute(
@@ -349,25 +576,116 @@ def panel_server_status(timeout: float = 2.5) -> list[dict]:
         ).fetchall()
     finally:
         connection.close()
-    for row in rows:
-        panel = {"name": row["name"], "base_url": row["base_url"], "active": row["active"], "panel_type": row["panel_type"] or "xui"}
+    panels = [
+        {
+            "name": row["name"],
+            "base_url": row["base_url"],
+            "active": row["active"],
+            "panel_type": row["panel_type"] or "xui",
+        }
+        for row in rows
+    ]
+    cache_sig = (str(DATABASE_FILE), tuple((p["name"], p["base_url"], p["active"], p["panel_type"]) for p in panels))
+    cached = _PANEL_STATUS_CACHE
+    if cached and cached[1] == cache_sig[0] and cached[2] == cache_sig[1] and time.time() - cached[0] < 60:
+        return cached[3]
+    results = []
+    for panel in panels:
         if not panel["active"]:
             results.append({"name": panel["name"], "type": panel["panel_type"], "alive": None})
             continue
         try:
-            response = _httpx.get(panel["base_url"].rstrip("/") + "/", timeout=timeout, follow_redirects=False)
+            response = httpx.get(panel["base_url"].rstrip("/") + "/", timeout=timeout, follow_redirects=False)
             alive = response.status_code < 500
         except Exception:
             alive = False
-        results.append({"name": panel["name"], "type": panel.get("panel_type", "xui"), "alive": alive})
-    panel_server_status._cache = (_time.time(), results)
+        results.append({"name": panel["name"], "type": panel["panel_type"], "alive": alive})
+    _PANEL_STATUS_CACHE = (time.time(), cache_sig[0], cache_sig[1], results)
     return results
+
+
+async def panel_server_status_async(timeout: float = 2.5) -> list[dict]:
+    """Non-blocking concurrent liveness probe for active panels (safe on event loop)."""
+    global _PANEL_STATUS_CACHE
+    if hasattr(panel_server_status, "_cache") and panel_server_status._cache is None:
+        _PANEL_STATUS_CACHE = None
+    connection = get_db()
+    try:
+        rows = connection.execute(
+            "select name, base_url, active, panel_type from xui_panels order by id"
+        ).fetchall()
+    finally:
+        connection.close()
+    panels = [
+        {
+            "name": row["name"],
+            "base_url": row["base_url"],
+            "active": row["active"],
+            "panel_type": row["panel_type"] or "xui",
+        }
+        for row in rows
+    ]
+    cache_sig = (str(DATABASE_FILE), tuple((p["name"], p["base_url"], p["active"], p["panel_type"]) for p in panels))
+    cached = _PANEL_STATUS_CACHE
+    if cached and cached[1] == cache_sig[0] and cached[2] == cache_sig[1] and time.time() - cached[0] < 60:
+        return cached[3]
+    active_indices = [idx for idx, p in enumerate(panels) if p["active"]]
+    results: list[dict] = [
+        {"name": p["name"], "type": p["panel_type"], "alive": (None if not p["active"] else False)}
+        for p in panels
+    ]
+    if active_indices:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            async def _probe(url: str):
+                resp = await client.get(url)
+                return resp.status_code < 500
+
+            probes = await asyncio.gather(
+                *(_probe(panels[i]["base_url"].rstrip("/") + "/") for i in active_indices),
+                return_exceptions=True,
+            )
+        for idx, probe_res in zip(active_indices, probes):
+            results[idx]["alive"] = bool(probe_res) if isinstance(probe_res, bool) else False
+    _PANEL_STATUS_CACHE = (time.time(), cache_sig[0], cache_sig[1], results)
+    return results
+
+
+def _paginate_items(items: list, page_raw, per_page: int = 25) -> tuple[list, int, int, int]:
+    total = len(items)
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    try:
+        page = int(str(page_raw or "1").strip())
+    except (TypeError, ValueError):
+        page = 1
+    page = max(1, min(page, total_pages))
+    start = (page - 1) * per_page
+    return items[start : start + per_page], page, total_pages, total
+
+
+def _render_pager_html(base_path: str, page: int, total_pages: int, total_items: int, params: dict[str, str]) -> str:
+    if total_pages <= 1:
+        return f"<div class='pager'><span>مجموع: <b>{fa_number(total_items)}</b> مورد</span></div>"
+    clean_params = {k: v for k, v in params.items() if v}
+
+    def _url(target_page: int) -> str:
+        q = {**clean_params, "page": str(target_page)}
+        return base_path + "?" + "&".join(f"{k}={quote(str(v))}" for k, v in q.items())
+
+    parts = [f"<span>صفحه <b>{fa_number(page)}</b> از <b>{fa_number(total_pages)}</b> (مجموع {fa_number(total_items)})</span>", "<div class='actions'>"]
+    if page > 1:
+        parts.append(f"<a class='btn secondary' href='{html.escape(_url(page - 1), quote=True)}'>← قبلی</a>")
+    if page < total_pages:
+        parts.append(f"<a class='btn secondary' href='{html.escape(_url(page + 1), quote=True)}'>بعدی →</a>")
+    parts.append("</div>")
+    return "<div class='pager'>" + "".join(parts) + "</div>"
 
 
 def web_render(section, title, body, request, flash=None):
     theme = request.cookies.get("lite_theme", "light")
     body_class = "dark" if theme == "dark" else ""
-    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=body, body_class=body_class, storage_warning=persistent_storage_warning(), flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash"), brand=brand_name(), logo=BRAND_LOGO_URI))
+    csrf_token = _get_csrf_token(request)
+    rendered_body = _inject_csrf_inputs(body, csrf_token)
+    return HTMLResponse(_JINJA.from_string(WEB_ADMIN_HTML).render(nav=WEB_NAV, section=section, title=title, body=rendered_body, body_class=body_class, storage_warning=persistent_storage_warning(), flash=flash or request.query_params.get("flash") or request.cookies.get("lite_flash"), brand=brand_name(), logo=BRAND_LOGO_URI, csrf_token=csrf_token))
 
 def web_guard(request):
     token=request.cookies.get(WEB_SESSION_COOKIE)
@@ -377,22 +695,22 @@ def web_guard(request):
         return False
     return True
 
-
 def web_login_page(error=""):
     return HTMLResponse(("""<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><link rel='icon' type='image/svg+xml' href='__LOGO__'><title>ورود | __BRAND__</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
-:root{--bg:#0a0d14;--glass:rgba(255,255,255,.045);--glass-border-2:rgba(255,255,255,.14);--text:#eef1fb;--muted:#8992ad;--accent:#7c9eff;--accent-2:#3ddbc0;--accent-ink:#071022;--danger:#ff6b7b;--radius-lg:20px;--radius-sm:10px}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:'Vazirmatn',Tahoma,sans-serif;color:var(--text);background:radial-gradient(1100px 620px at 8% -8%,#2947ff33,transparent 55%),radial-gradient(900px 520px at 108% 12%,#17d9c433,transparent 50%),var(--bg)}
+@font-face{font-family:'Vazirmatn';src:url('/assets/fonts/Vazirmatn-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:'Vazirmatn';src:url('/assets/fonts/Vazirmatn-Bold.ttf') format('truetype');font-weight:700;font-style:normal;font-display:swap}
+:root{--bg:#07131f;--glass:rgba(16,34,54,.62);--glass-border-2:rgba(255,255,255,.16);--text:#eef6ff;--muted:#9cb8cf;--accent:#38e8ff;--accent-2:#2596ff;--accent-ink:#061420;--danger:#fb7185;--radius-lg:20px;--radius-sm:10px}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:'Vazirmatn',Tahoma,sans-serif;color:var(--text);background:radial-gradient(1000px 560px at 6% -8%,rgba(56,232,255,.18),transparent 55%),radial-gradient(880px 520px at 96% 6%,rgba(37,150,255,.18),transparent 52%),radial-gradient(700px 500px at 50% 108%,rgba(61,219,192,.12),transparent 55%),var(--bg);padding:16px}
 .login-box{width:min(380px,92vw);background:var(--glass);border:1px solid var(--glass-border-2);border-radius:var(--radius-lg);padding:32px 28px;backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);box-shadow:0 20px 60px -20px rgba(0,0,0,.65)}
-.mark{width:46px;height:46px;border-radius:13px;display:block;margin-bottom:18px}
+.mark{width:46px;height:46px;border-radius:13px;display:block;margin-bottom:18px;box-shadow:0 6px 18px rgba(56,232,255,.28)}
 .login-box h2{margin:0 0 6px;font-size:19px}.login-box p{margin:0 0 22px;color:var(--muted);font-size:13px}
 label{display:block;font-size:12.5px;color:var(--muted);font-weight:600;margin-bottom:7px}
-input{width:100%;background:rgba(255,255,255,.035);color:var(--text);border:1px solid var(--glass-border-2);padding:12px 13px;border-radius:var(--radius-sm);font-size:13.5px;font-family:inherit;outline:none}
-input:focus{border-color:var(--accent);background:rgba(124,158,255,.06);box-shadow:0 0 0 3px rgba(124,158,255,.16)}
-button{width:100%;margin-top:16px;border:0;border-radius:var(--radius-sm);padding:12px;min-height:44px;background:linear-gradient(135deg,var(--accent),#6f8dff);color:var(--accent-ink);font-weight:700;font-size:13.5px;cursor:pointer}
+input{width:100%;background:rgba(255,255,255,.05);color:var(--text);border:1px solid var(--glass-border-2);padding:12px 13px;border-radius:var(--radius-sm);font-size:13.5px;font-family:inherit;outline:none}
+input:focus{border-color:var(--accent);background:rgba(56,232,255,.08);box-shadow:0 0 0 3px rgba(56,232,255,.16)}
+button{width:100%;margin-top:16px;border:0;border-radius:var(--radius-sm);padding:12px;min-height:44px;background:linear-gradient(135deg,var(--accent),var(--accent-2));color:var(--accent-ink);font-weight:700;font-size:13.5px;cursor:pointer}
 button:hover{filter:brightness(1.07)}
-.err-box{margin-top:14px;background:rgba(255,107,123,.1);border:1px solid rgba(255,107,123,.3);color:#ffd6db;padding:11px 14px;border-radius:var(--radius-sm);font-size:12.5px}
+.err-box{margin-top:14px;background:rgba(251,113,133,.14);border:1px solid rgba(251,113,133,.35);color:#ffe0e5;padding:11px 14px;border-radius:var(--radius-sm);font-size:12.5px}
 </style></head><body>
 <form class='login-box' method='post' action='/admin/login'>
 <img class='mark' src='__LOGO__' alt='' width='46' height='46'>
@@ -403,7 +721,7 @@ button:hover{filter:brightness(1.07)}
 <button type='button' id='toggle-login-password' style='width:100%;margin-top:10px;background:transparent;color:var(--muted);border:1px solid var(--glass-border-2);border-radius:var(--radius-sm);padding:10px;cursor:pointer'>نمایش رمز</button>
 <button>ورود</button>
 <script>document.getElementById('toggle-login-password').addEventListener('click',function(){var input=document.querySelector("input[name=password]");var visible=input.type==='text';input.type=visible?'password':'text';this.textContent=visible?'نمایش رمز':'مخفی‌کردن رمز'})</script>
-""" + (f"<div class='err-box'>{error}</div>" if error else "") + """
+""" + (f"<div class='err-box'>{html.escape(error)}</div>" if error else "") + """
 </form></body></html>""").replace("__BRAND__", html.escape(brand_name())).replace("__LOGO__", BRAND_LOGO_URI))
 
 @app.get("/", response_class=HTMLResponse)
@@ -436,6 +754,9 @@ async def web_runtime_config(request: Request):
     admin_ids = str(form.get("admin_ids") or "").strip()
     password = str(form.get("web_password") or "")
     password_again = str(form.get("web_password_again") or "")
+    has_support_id = "support_id" in form
+    has_support_username = "support_username" in form
+    has_reseller_text = "reseller_panel_text" in form
     support_id = str(form.get("support_id") or "").strip()
     support_username = str(form.get("support_username") or "").strip().lstrip("@")
     reseller_panel_text_input = str(form.get("reseller_panel_text") or "").strip()
@@ -448,40 +769,50 @@ async def web_runtime_config(request: Request):
     if support_id and not support_id.isdigit():
         return RedirectResponse("/admin?section=runtime&flash=" + quote("آیدی پشتیبان باید فقط عدد باشد."), status_code=303)
     updates = {}
+    reseller_changed = False
     if bot_token:
         updates["BOT_TOKEN"] = bot_token
     if admin_ids:
         updates["ADMIN_IDS"] = admin_ids
     if support_id:
         updates["SUPPORT_ID"] = support_id
+    elif has_support_id and os.getenv("SUPPORT_ID", ""):
+        updates["SUPPORT_ID"] = ""
     if support_username:
         updates["SUPPORT_USERNAME"] = support_username
+    elif has_support_username and os.getenv("SUPPORT_USERNAME", ""):
+        updates["SUPPORT_USERNAME"] = ""
     if reseller_panel_text_input:
         set_bot_setting("reseller_panel_text", reseller_panel_text_input)
+        reseller_changed = True
+    elif has_reseller_text and (get_bot_setting("reseller_panel_text", "") or "").strip():
+        set_bot_setting("reseller_panel_text", "")
+        reseller_changed = True
     if brand_name_input:
         set_bot_setting(BRAND_SETTING, brand_name_input[:BRAND_MAX_LENGTH].strip())
     if password:
         updates["WEB_ADMIN_PASSWORD"] = password
         # Every existing session knew the old password; all of them must die.
         WEB_SESSIONS.clear()
-    if not updates:
+    if not updates and not reseller_changed:
         return RedirectResponse(f"/admin?section=runtime&flash=" + quote("تغییری برای ذخیره وارد نشده است."), status_code=303)
-    try:
-        validate_config_updates(updates)
-        # On Railway the /app tree is read-only, so the .env may not exist
-        # yet. Create it empty first; the update then writes cleanly.
-        if IS_CONTAINER_PLATFORM and not ENV_FILE.exists():
-            try:
-                ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-                ENV_FILE.write_text("# managed by Lite admin panel\n", encoding="utf-8")
-            except OSError:
-                pass
-        update_env_file(ENV_FILE, updates)
-    except (ValueError, OSError):
-        if IS_CONTAINER_PLATFORM:
-            message = "ذخیره‌سازی روی این پلتفرم ممکن نیست؛ متغیرها را از تنظیمات Railway تغییر بده."
-            return RedirectResponse(f"/admin?section=runtime&flash={quote(message)}", status_code=303)
-        return RedirectResponse(f"/admin?section=runtime&flash=" + quote("تنظیمات معتبر نیست یا ذخیره‌سازی انجام نشد."), status_code=303)
+    if updates:
+        try:
+            validate_config_updates(updates)
+            # On Railway the /app tree is read-only, so the .env may not exist
+            # yet. Create it empty first; the update then writes cleanly.
+            if IS_CONTAINER_PLATFORM and not ENV_FILE.exists():
+                try:
+                    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    ENV_FILE.write_text("# managed by Lite admin panel\n", encoding="utf-8")
+                except OSError:
+                    pass
+            update_env_file(ENV_FILE, updates)
+        except (ValueError, OSError):
+            if IS_CONTAINER_PLATFORM:
+                message = "ذخیره‌سازی روی این پلتفرم ممکن نیست؛ متغیرها را از تنظیمات Railway تغییر بده."
+                return RedirectResponse(f"/admin?section=runtime&flash={quote(message)}", status_code=303)
+            return RedirectResponse(f"/admin?section=runtime&flash=" + quote("تنظیمات معتبر نیست یا ذخیره‌سازی انجام نشد."), status_code=303)
     if IS_CONTAINER_PLATFORM:
         # On Railway there is no systemd to restart; the values are saved
         # to .env and take effect after the next redeploy.
@@ -531,9 +862,9 @@ def list_backups(limit: int = 50):
 def restore_database_from(backup_path: Path) -> bool:
     """دیتابیس فعلی را با یک بک‌آپ جایگزین می‌کند.
 
-    از کپی امن sqlite استفاده می‌کند: ابتدا یک کپی از دیتابیس فعلی به‌عنوان
-    بک‌آپ امنتی می‌گیرد، سپس محتوای بک‌آپ انتخاب‌شده را در دیتابیس اصلی
-    کپی می‌کند. در صورت خطا، دیتابیس اصلی دست‌نخورده می‌ماند.
+    از کپی امن sqlite استفاده می‌کند: ابتدا یک کپی ایمنی از دیتابیس فعلی گرفته
+    می‌شود، سپس محتوای بک‌آپ انتخاب‌شده پس از اعتبارسنجی در دیتابیس اصلی جایگزین
+    می‌گردد. در صورت خطا، دیتابیس اصلی دست‌نخورده می‌ماند.
     """
 
     if not backup_path.is_file():
@@ -542,115 +873,111 @@ def restore_database_from(backup_path: Path) -> bool:
         return False
 
     safety_dir = DATABASE_FILE.parent / "backups"
+    tmp_path = DATABASE_FILE.with_suffix(".db.restoring")
     try:
         safety_dir.mkdir(exist_ok=True)
         safety_path = safety_dir / f"pre_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
 
-        source = sqlite3.connect(str(backup_path))
-        destination = sqlite3.connect(str(safety_path))
-        with destination:
-            source.backup(destination)
-        source.close()
-        destination.close()
-    except sqlite3.Error:
-        return False
+        # 1) Safety snapshot of the CURRENT live database before touching it.
+        live_src = sqlite3.connect(str(DATABASE_FILE))
+        safety_dst = sqlite3.connect(str(safety_path))
+        try:
+            with safety_dst:
+                live_src.backup(safety_dst)
+        finally:
+            safety_dst.close()
+            live_src.close()
 
-    try:
-        tmp_path = DATABASE_FILE.with_suffix(".db.restoring")
-        restore_source = sqlite3.connect(str(safety_path))
-        restore_destination = sqlite3.connect(str(tmp_path))
-        with restore_destination:
-            restore_source.backup(restore_destination)
-        restore_source.close()
-        restore_destination.close()
+        # 2) Validate and copy the selected backup into a staging file.
+        restore_src = sqlite3.connect(str(backup_path))
+        restore_dst = sqlite3.connect(str(tmp_path))
+        try:
+            integrity = restore_src.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or str(integrity[0]).lower() != "ok":
+                return False
+            with restore_dst:
+                restore_src.backup(restore_dst)
+        finally:
+            restore_dst.close()
+            restore_src.close()
 
-        DATABASE_FILE.unlink()
-        tmp_path.rename(DATABASE_FILE)
+        # 3) Atomically replace the live database and clear stale WAL/SHM sidecars.
+        tmp_path.replace(DATABASE_FILE)
+        for sidecar in (DATABASE_FILE.with_name(DATABASE_FILE.name + "-wal"), DATABASE_FILE.with_name(DATABASE_FILE.name + "-shm")):
+            try:
+                sidecar.unlink(missing_ok=True)
+            except OSError:
+                pass
         return True
     except (sqlite3.Error, OSError):
+        return False
+    finally:
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        return False
 
 
 @app.get("/admin/backups")
 async def web_backups_list(request: Request):
     if not web_guard(request):
         return RedirectResponse("/admin", status_code=303)
-    backups = list_backups()
-    flash_text = request.query_params.get("flash", "")
-    rows_html = ""
-    for index, (path, size) in enumerate(backups, start=1):
-        size_kb = max(1, int(size / 1024))
-        rows_html += (
-            f"<tr>"
-            f"<td>{index}</td>"
-            f"<td><code>{path.name}</code></td>"
-            f"<td>{size_kb:,} KB</td>"
-            f"<td nowrap>"
-            f"<a class=\"btn\" href=\"/admin/backups/download/{path.name}\">⬇ دانلود</a> "
-            f"<form method=\"post\" action=\"/admin/backups/restore/{path.name}\" "
-            f"style=\"display:inline\" onsubmit=\"return confirm('دیتابیس با این بک‌آپ جایگزین شود؟');\">"
-            f"<button class=\"btn btn-danger\" type=\"submit\">↩ بازیابی</button>"
-            f"</form>"
-            f"</td>"
-            f"</tr>"
-        )
-    if not rows_html:
-        rows_html = (
-            "<tr><td colspan=\"4\" style=\"text-align:center;padding:24px\">"
-            "هنوز بک‌آپی ساخته نشده است. از ربات دکمهٔ «💾 بک‌آپ دیتابیس» را "
-            "بزن یا منتظر بک‌آپ خودکار بمان.</td></tr>"
-        )
-    page = f"""<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-<meta charset="utf-8">
-<title>بک‌آپ‌ها — {html.escape(brand_name())}</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  body {{ font-family: system-ui, sans-serif; background:#0f1115; color:#e5e7eb; padding:20px; }}
-  h1 {{ font-size:20px; }}
-  table {{ width:100%; border-collapse:collapse; background:#171a21; border-radius:10px; overflow:hidden; }}
-  th, td {{ padding:10px 12px; border-bottom:1px solid #23262f; text-align:right; font-size:14px; }}
-  th {{ background:#1d2029; }}
-  .btn {{ display:inline-block; padding:6px 12px; border-radius:8px; background:#2563eb; color:#fff;
-          text-decoration:none; font-size:13px; border:none; cursor:pointer; }}
-  .btn-danger {{ background:#b91c1c; }}
-  .note {{ margin-top:14px; color:#9ca3af; font-size:13px; }}
-  a.toplink {{ color:#60a5fa; }}
-  .flash {{ margin:12px 0; padding:12px 16px; background:#14532d; border-radius:8px;
-            color:#bbf7d0; font-size:14px; }}
-  .upload-box {{ margin:20px 0; padding:16px; background:#171a21; border-radius:10px; }}
-  .upload-box input[type=file] {{ margin-left:10px; }}
-</style>
-</head>
-<body>
-<h1>💾 مدیریت بک‌آپ‌ها</h1>
-<p><a class="toplink" href="/admin?section=runtime">← بازگشت به تنظیمات</a></p>
-{f'<div class="flash">{flash_text}</div>' if flash_text else ''}
-<div class="upload-box">
-  <b>آپلود بک‌آپ از سیستم:</b><br>
-  <small style="color:#9ca3af">فایلی که از تلگرام دانلود کرده‌ای (با پسوند .db) را انتخاب کن تا بازیابی شود.</small>
-  <form method="post" action="/admin/backups/upload" enctype="multipart/form-data" style="margin-top:10px">
-    <input type="file" name="file" accept=".db" required>
-    <button class="btn" type="submit">⬆ آپلود و بازیابی</button>
-  </form>
+    backups = [
+        {
+            "index": index,
+            "name": path.name,
+            "quoted_name": quote(path.name),
+            "size_kb": max(1, int(size / 1024)),
+        }
+        for index, (path, size) in enumerate(list_backups(), start=1)
+    ]
+    body = _JINJA.from_string("""
+<div class='card'>
+  <div class='section-head'>
+    <div>
+      <h2>💾 مدیریت بک‌آپ‌ها</h2>
+      <p class='muted'>بک‌آپ دیتابیس را دانلود، آپلود یا با نسخه قبلی جایگزین کنید.</p>
+    </div>
+    <a class='btn secondary' href='/admin?section=runtime'>← بازگشت به تنظیمات</a>
+  </div>
+  <div class='upload-box' style='margin-top:16px;margin-bottom:0'>
+    <b>آپلود بک‌آپ از سیستم:</b>
+    <div class='muted' style='margin-top:4px'>فایلی که از تلگرام دانلود کرده‌اید (با پسوند .db) را انتخاب کنید تا بازیابی شود.</div>
+    <form method='post' action='/admin/backups/upload' enctype='multipart/form-data' class='actions' style='margin-top:12px'>
+      <input type='file' name='file' accept='.db' required style='flex:1;min-width:200px'>
+      <button class='btn' type='submit'>⬆ آپلود و بازیابی</button>
+    </form>
+  </div>
 </div>
-<table>
-<tr><th>#</th><th>فایل</th><th>حجم</th><th>عملیات</th></tr>
-{rows_html}
-</table>
-<p class="note">
-بازیابی دیتابیس: ابتدا یک کپی امنتی از دیتابیس فعلی گرفته می‌شود، سپس
-بک‌آپ انتخاب‌شده جایگزین می‌شود. برای دیدن نتیجهٔ کامل، پس از بازیابی
-سرویس را redeploy کنید.
-</p>
-</body>
-</html>"""
-    return HTMLResponse(page)
+<div class='card'>
+  {% if rows %}
+  <div class='table-wrap'>
+    <table>
+      <tr><th>#</th><th>فایل</th><th>حجم</th><th>عملیات</th></tr>
+      {% for r in rows %}
+      <tr>
+        <td>{{ r.index }}</td>
+        <td><code>{{ r.name }}</code></td>
+        <td>{{ "{:,}".format(r.size_kb) }} KB</td>
+        <td nowrap>
+          <div class='actions'>
+            <a class='btn' href='/admin/backups/download/{{ r.quoted_name }}'>⬇ دانلود</a>
+            <form method='post' action='/admin/backups/restore/{{ r.quoted_name }}' style='display:inline' onsubmit="return confirm('دیتابیس با این بک‌آپ جایگزین شود؟');">
+              <button class='btn btn-danger' type='submit'>↩ بازیابی</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% else %}
+  <div class='empty'><div class='ic'>💾</div>هنوز بک‌آپی ساخته نشده است. از ربات دکمه «💾 بک‌آپ دیتابیس» را بزنید یا منتظر بک‌آپ خودکار بمانید.</div>
+  {% endif %}
+  <p class='note'>بازیابی دیتابیس: ابتدا یک کپی امنیتی از دیتابیس فعلی گرفته می‌شود، سپس بک‌آپ انتخاب‌شده جایگزین می‌شود. برای دیدن نتیجهٔ کامل، پس از بازیابی سرویس را redeploy کنید.</p>
+</div>
+""").render(rows=backups)
+    return web_render("backups", "بک‌آپ‌ها", body, request)
 
 
 @app.post("/admin/backups/upload")
@@ -757,19 +1084,26 @@ async def web_runtime_delete_bot(request: Request):
     return RedirectResponse("/admin?section=runtime&flash=" + quote(message), status_code=303)
 
 
-@app.get("/admin", response_class=HTMLResponse)
-async def web_admin(request: Request):
-    if not web_guard(request): return web_login_page()
-    section=request.query_params.get("section","dashboard")
-    connection=get_db()
-    sales = sales_last_days()
-    sales_max = max((d["total"] for d in sales), default=0)
-    sales_week_total = sum(d["total"] for d in sales)
-    servers = panel_server_status()
+@app.get("/assets/fonts/{filename}")
+async def web_asset_font(filename: str):
+    allowed = {
+        "Vazirmatn-Regular.ttf": BASE_DIR / "fonts" / "Vazirmatn-Regular.ttf",
+        "Vazirmatn-Bold.ttf": BASE_DIR / "fonts" / "Vazirmatn-Bold.ttf",
+    }
+    font_path = allowed.get(filename)
+    if not font_path or not font_path.is_file():
+        raise HTTPException(status_code=404, detail="فونت پیدا نشد.")
+    return FileResponse(
+        path=str(font_path),
+        media_type="font/ttf",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+async def _render_admin_section(section: str, request: Request, connection, sales, sales_max, sales_week_total, servers):
     stats={"users":connection.execute("select count(*) from users").fetchone()[0],"products":connection.execute("select count(*) from products where active=1 and category_id is not null").fetchone()[0],"panels":connection.execute("select count(*) from xui_panels where active=1").fetchone()[0],"orders":connection.execute("select count(*) from orders where status='approved'").fetchone()[0]}
     if section=="backups":
-        # The backup manager has its own page/routes; redirect there.
-        return RedirectResponse("/admin/backups", status_code=303)
+        return RedirectResponse("/admin/backups", status_code=303), ""
     if section=="runtime":
         service_rows = []
         for service_key, service_label in (("bot", "ربات تلگرام"), ("web", "وب‌پنل")):
@@ -944,11 +1278,15 @@ async def web_admin(request: Request):
         body=_JINJA.from_string("""<div class='card'><h2>پنل‌ها</h2><p class='muted'>افزودن، ویرایش، تست اتصال، inboundها و حذف پنل از همین بخش انجام می‌شود.</p><div class='actions'><a class='btn' href='/admin/panel/new'>＋ افزودن پنل</a><a class='btn secondary' href='/admin/category/new'>＋ افزودن دسته و انتخاب inbound</a><a class='btn secondary' href='/admin?section=panel-status'>📡 وضعیت و سلامت پنل‌ها</a></div></div>""" + "<div class='card'>" + "{{ table|safe }}" + "</div>").render(table=_JINJA.from_string("""{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>نوع</th><th>آدرس</th><th>Subscription</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td><span class='badge info'>{{{'xui':'3x-ui','pasarguard':'PasarGuard'}.get(r['panel_type'],'3x-ui')}}</span></td><td>{{r['base_url']}}</td><td>{% if r['subscription_url'] %}<span class='badge'>ثبت شده</span>{% else %}<span class='badge off'>ثبت نشده</span>{% endif %}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><a class='btn secondary' href='/admin/panel/{{r['id']}}'>مدیریت</a><a class='btn secondary' href='/admin/panel/{{r['id']}}/edit'>ویرایش</a><form method='post' action='/admin/panel/{{r['id']}}/delete' onsubmit="return confirm('این پنل و اتصال‌های وابسته غیرفعال شوند؟')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🌐</div>هنوز پنلی ثبت نشده است.</div>{% endif %}""").render(rows=rows)); title="پنل‌ها"
     elif section=="products":
         ensure_product_columns(connection)
+        prod_q = (request.query_params.get("q") or "").strip()[:60]
         try:
             rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.sort_order asc, products.id desc").fetchall()
         except sqlite3.OperationalError:
             rows=connection.execute("select products.*, categories.name as category_name from products left join categories on categories.id=products.category_id where products.category_id is not null order by products.id desc").fetchall()
         rows = [dict(r) for r in rows]  # sqlite3.Row is read-only; the plan cells are added below
+        if prod_q:
+            ql = prod_q.lower()
+            rows = [r for r in rows if ql in str(r.get("name") or "").lower() or ql in str(r.get("category_name") or "").lower()]
         for r in rows:
             r["sort_view"] = r.get("sort_order") if r.get("sort_order") is not None else 100
             if r.get("kind", "product") == "custom":
@@ -958,7 +1296,9 @@ async def web_admin(request: Request):
                     f"{fa_number(r['volume_gb'])} تا {fa_number(r['max_volume_gb'])} گیگ" if r["max_volume_gb"] is not None else "—"
                 )
                 r["plan_rate"] = f"هر گیگ {fa_number(r['price_per_gb'])} تومان" if r["price_per_gb"] is not None else "—"
-        body=_JINJA.from_string("""<div class='card'><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.<br>«کانفیگ دلخواه» یک قلم جدا است: مشتری حجم را بین حداقل و حداکثر و مدت را تا حداکثر روز انتخاب می‌کند. قیمت = حجم × قیمت هر گیگ؛ بیش از ۳۰ روز، به ازای هر ۳۰ روزِ اضافه درصدِ تخفیف از کل مبلغ کم می‌شود. ته لیست خرید ربات نمایش داده می‌شود.</p><div class='actions'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn' href='/admin/custom-plan/new'>＋ افزودن کانفیگ دلخواه</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}{% if r['kind']=='custom' %} <span class='badge'>کانفیگ دلخواه</span>{% if r['plan_incomplete'] %} <span class='badge off'>نیاز به تکمیل</span>{% endif %}{% endif %}</td>{% if r['kind']=='custom' %}<td>{{r['plan_days']}}</td><td>{{r['plan_volume']}}</td><td>{{r['plan_rate']}}</td>{% else %}<td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td>{% endif %}<td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/product/{{r['id']}}/sort' class='sort-form'><input name='sort_order' type='number' min='0' step='1' value="{{r['sort_view']}}" title='ترتیب نمایش'><button class='btn secondary' title='ذخیره ترتیب'>↕</button></form><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>🛍</div>هنوز محصولی ساخته نشده است.</div>{% endif %}</div>""").render(rows=rows); title="ساخت و مدیریت Config"
+        page_rows, prod_page, prod_total_pages, prod_total = _paginate_items(rows, request.query_params.get("page"), per_page=25)
+        prod_pager = _render_pager_html("/admin", prod_page, prod_total_pages, prod_total, {"section": "products", "q": prod_q})
+        body=_JINJA.from_string("""<div class='card'><div class='section-head'><div><h2>محصولات</h2><p class='muted'>این تب فقط محصولات پنلی را مدیریت می‌کند؛ موجودی دستی و کانفیگ انباری در فروش استفاده نمی‌شود.<br>«کانفیگ دلخواه» یک قلم جدا است: مشتری حجم را بین حداقل و حداکثر و مدت را تا حداکثر روز انتخاب می‌کند. قیمت = حجم × قیمت هر گیگ؛ بیش از ۳۰ روز، به ازای هر ۳۰ روزِ اضافه درصدِ تخفیف از کل مبلغ کم می‌شود. ته لیست خرید ربات نمایش داده می‌شود.</p></div></div><div class='actions' style='margin-top:10px'><a class='btn' href='/admin/product/new'>＋ ساخت محصول پنلی</a><a class='btn' href='/admin/custom-plan/new'>＋ افزودن کانفیگ دلخواه</a><a class='btn secondary' href='/admin/test'>تنظیم سرویس تست</a></div><form method='get' action='/admin' class='inline-bar' style='margin-top:12px'><input type='hidden' name='section' value='products'><input name='q' value='{{ q }}' placeholder='جستجو نام محصول یا دسته...' style='flex:1;min-width:200px'><button class='btn secondary' type='submit'>🔍 جستجو</button>{% if q %}<a class='btn secondary' href='/admin?section=products'>پاک‌کردن</a>{% endif %}</form></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>دسته / مدل inbound</th><th>وضعیت</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['name']}}{% if r['kind']=='custom' %} <span class='badge'>کانفیگ دلخواه</span>{% if r['plan_incomplete'] %} <span class='badge off'>نیاز به تکمیل</span>{% endif %}{% endif %}</td>{% if r['kind']=='custom' %}<td>{{r['plan_days']}}</td><td>{{r['plan_volume']}}</td><td>{{r['plan_rate']}}</td>{% else %}<td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td>{% endif %}<td>{{r['category_name'] or '—'}}</td><td>{% if r['active'] %}<span class='badge'>فعال</span>{% else %}<span class='badge off'>غیرفعال</span>{% endif %}</td><td><div class='actions'><form method='post' action='/admin/product/{{r['id']}}/sort' class='sort-form'><input name='sort_order' type='number' min='0' step='1' value="{{r['sort_view']}}" title='ترتیب نمایش'><button class='btn secondary' title='ذخیره ترتیب'>↕</button></form><a class='btn secondary' href='/admin/product/{{r['id']}}/edit'>✏️ ویرایش</a><form method='post' action='/admin/product/{{r['id']}}/delete' onsubmit="return confirm('محصول حذف شود؟ سفارش‌های قبلی حفظ می‌شوند.')"><button class='btn danger'>حذف</button></form></div></td></tr>{% endfor %}</table></div>{{ pager|safe }}{% else %}<div class='empty'><div class='ic'>🛍</div>{% if q %}محصولی مطابق جستجو پیدا نشد.{% else %}هنوز محصولی ساخته نشده است.{% endif %}</div>{% endif %}</div>""").render(rows=page_rows, q=prod_q, pager=prod_pager); title="ساخت و مدیریت Config"
     elif section=="public-products":
         rows=connection.execute("select products.*, categories.name as category_name from products join categories on categories.id=products.category_id join xui_panels on xui_panels.id=categories.panel_id where products.active=1 and categories.active=1 and xui_panels.active=1 order by products.id desc").fetchall()
         body=_JINJA.from_string("""<div class='card'><h2>محصولات قابل نمایش برای کاربر</h2><p class='muted'>فقط محصولاتی که کاربر می‌تواند ببیند و بخرد؛ همه از پنل‌های متصل ساخته می‌شوند.</p><div class='table-wrap'><table><tr><th>نام</th><th>مدت</th><th>حجم</th><th>قیمت</th><th>مدل پنل</th></tr>{% for r in rows %}<tr><td>{{r['name']}}</td><td>{{r['duration_days']}} روز</td><td>{{r['volume_gb']}} GB</td><td>{{r['price']}}</td><td>{{r['category_name']}}</td></tr>{% else %}<tr><td colspan='5'>محصول فعالی برای فروش وجود ندارد.</td></tr>{% endfor %}</table></div></div>""").render(rows=rows); title="محصولات قابل نمایش برای کاربر"
@@ -973,9 +1313,51 @@ async def web_admin(request: Request):
                 snapshot={"reachable": False, "latency_ms": None, "api": "offline", "server_status": None, "inbounds": [], "error": "بررسی وضعیت پنل با خطای داخلی مواجه شد."}
             status_rows.append({"panel": panel, "status": snapshot, "text": panel_status_text(panel, snapshot)})
         body=_JINJA.from_string("""<div class='card'><h2>وضعیت و سلامت پنل‌ها</h2><p class='muted'>Ping شبکه، دسترسی پایه و اطلاعات عمومی سلامت نمایش داده می‌شود؛ API Token هرگز نمایش داده نمی‌شود.</p></div><div class='card'><div class='table-wrap'><table><tr><th>پنل</th><th>آدرس</th><th>وضعیت سرور</th><th>Ping</th><th>API</th><th>جزئیات</th></tr>{% for item in rows %}<tr><td>{{item['panel']['name']}}</td><td>{{item['panel']['base_url']}}</td><td>{% if item['status']['reachable'] %}<span class='badge'>آنلاین</span>{% else %}<span class='badge off'>آفلاین</span>{% endif %}</td><td>{{item['status']['latency_ms'] or '—'}} {% if item['status']['latency_ms'] %}ms{% endif %}</td><td>{{item['status']['api']}}</td><td>{{item['status']['error'] or 'اتصال TCP برقرار است'}}</td></tr>{% else %}<tr><td colspan='6'>پنلی ثبت نشده است.</td></tr>{% endfor %}</table></div></div>""").render(rows=status_rows); title="وضعیت پنل‌ها"
+    elif section=="orders":
+        status_filter = (request.query_params.get("status") or "all").strip().lower()
+        status_labels = {
+            "approved": ("تأییدشده", "ok"),
+            "pending": ("در انتظار", "info"),
+            "rejected": ("ردشده", "bad"),
+            "expired": ("منقضی", "off"),
+            "cancelled": ("لغوشده", "off"),
+        }
+        if status_filter != "all" and status_filter not in status_labels:
+            status_filter = "all"
+        q_ord = (request.query_params.get("q") or "").strip()[:60]
+        where_parts = []
+        params: list = []
+        if status_filter != "all":
+            where_parts.append("o.status = ?")
+            params.append(status_filter)
+        if q_ord:
+            like = f"%{q_ord}%"
+            where_parts.append("(CAST(o.id AS TEXT) LIKE ? OR CAST(o.telegram_id AS TEXT) LIKE ? OR COALESCE(u.username,'') LIKE ? OR COALESCE(u.first_name,'') LIKE ? OR COALESCE(p.name,'') LIKE ? OR COALESCE(o.discount_code,'') LIKE ?)")
+            params.extend([like, like, like, like, like, like])
+        where_sql = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        order_rows = connection.execute(
+            f"SELECT o.id, o.telegram_id, o.status, o.amount, o.discount_code, o.discount_amount, o.created_at, "
+            f"p.name AS product_name, u.username, u.first_name "
+            f"FROM orders o LEFT JOIN products p ON p.id = o.product_id "
+            f"LEFT JOIN users u ON u.telegram_id = o.telegram_id{where_sql} ORDER BY o.id DESC",
+            tuple(params),
+        ).fetchall()
+        orders_list = [dict(r) for r in order_rows]
+        page_orders, ord_page, ord_total_pages, ord_total = _paginate_items(orders_list, request.query_params.get("page"), per_page=25)
+        ord_pager = _render_pager_html("/admin", ord_page, ord_total_pages, ord_total, {"section": "orders", "status": status_filter, "q": q_ord})
+        body = _JINJA.from_string("""<div class='card'><div class='section-head'><div><h2>🧾 مدیریت سفارش‌ها</h2><p class='muted'>مشاهده، فیلتر و جستجوی سفارش‌های ثبت‌شده کاربران.</p></div></div><form method='get' action='/admin' class='inline-bar' style='margin-top:12px'><input type='hidden' name='section' value='orders'><select name='status'><option value='all' {% if status_filter=='all' %}selected{% endif %}>همه وضعیت‌ها</option>{% for k,lbl in status_labels.items() %}<option value='{{k}}' {% if status_filter==k %}selected{% endif %}>{{lbl[0]}}</option>{% endfor %}</select><input name='q' value='{{ q }}' placeholder='جستجو شناسه سفارش، کاربر، محصول یا کد تخفیف...' style='flex:1;min-width:200px'><button class='btn secondary' type='submit'>🔍 فیلتر</button>{% if q or status_filter!='all' %}<a class='btn secondary' href='/admin?section=orders'>پاک‌کردن</a>{% endif %}</form></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>#</th><th>کاربر</th><th>محصول</th><th>مبلغ</th><th>تخفیف</th><th>وضعیت</th><th>تاریخ</th></tr>{% for o in rows %}{% set st = status_labels.get(o.status, (o.status, 'off')) %}<tr><td>#{{ o.id }}</td><td><a href='/admin/user/{{ o.telegram_id }}'>{{ o.first_name or o.username or o.telegram_id }}</a>{% if o.username %}<br><small class='muted'>@{{ o.username }}</small>{% endif %}</td><td>{{ o.product_name or '—' }}</td><td>{{ o.amount }}</td><td>{% if o.discount_code %}<code>{{ o.discount_code }}</code>{% if o.discount_amount %}<br><small class='muted'>-{{ o.discount_amount }}</small>{% endif %}{% else %}—{% endif %}</td><td><span class='pill {{ st[1] }}'>{{ st[0] }}</span></td><td>{{ o.created_at }}</td></tr>{% endfor %}</table></div>{{ pager|safe }}{% else %}<div class='empty'><div class='ic'>🧾</div>سفارشی مطابق فیلتر پیدا نشد.</div>{% endif %}</div>""").render(rows=page_orders, status_filter=status_filter, status_labels=status_labels, q=q_ord, pager=ord_pager)
+        title = "سفارش‌ها"
     elif section=="users":
-        rows=connection.execute("select * from users order by id desc").fetchall()
-        body=_JINJA.from_string("""<div class='card'><h2>مدیریت کاربران</h2>{% if rows %}<div class='table-wrap'><table><tr><th>تلگرام</th><th>نام کاربری</th><th>نام</th><th>موجودی</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['telegram_id']}}</td><td>{{r['username'] or '—'}}</td><td>{{r['first_name'] or '—'}}</td><td>{{r['balance']}}</td><td><a class='btn secondary' href='/admin/user/{{r['telegram_id']}}'>مشاهده و مدیریت</a></td></tr>{% endfor %}</table></div>{% else %}<div class='empty'><div class='ic'>👥</div>کاربری ثبت نشده است.</div>{% endif %}</div>""").render(rows=rows); title="کاربران"
+        q_user = (request.query_params.get("q") or "").strip()[:60]
+        if q_user:
+            like = f"%{q_user}%"
+            rows=connection.execute("select * from users where cast(telegram_id as text) like ? or coalesce(username,'') like ? or coalesce(first_name,'') like ? order by id desc", (like, like, like)).fetchall()
+        else:
+            rows=connection.execute("select * from users order by id desc").fetchall()
+        all_users = [dict(r) for r in rows]
+        page_users, usr_page, usr_total_pages, usr_total = _paginate_items(all_users, request.query_params.get("page"), per_page=25)
+        usr_pager = _render_pager_html("/admin", usr_page, usr_total_pages, usr_total, {"section": "users", "q": q_user})
+        body=_JINJA.from_string("""<div class='card'><div class='section-head'><div><h2>مدیریت کاربران</h2><p class='muted'>جستجو و مدیریت موجودی کاربران ربات.</p></div></div><form method='get' action='/admin' class='inline-bar' style='margin-top:12px'><input type='hidden' name='section' value='users'><input name='q' value='{{ q }}' placeholder='جستجو با آیدی تلگرام، یوزرنیم یا نام...' style='flex:1;min-width:200px'><button class='btn secondary' type='submit'>🔍 جستجو</button>{% if q %}<a class='btn secondary' href='/admin?section=users'>پاک‌کردن</a>{% endif %}</form></div><div class='card'>{% if rows %}<div class='table-wrap'><table><tr><th>تلگرام</th><th>نام کاربری</th><th>نام</th><th>موجودی</th><th>عملیات</th></tr>{% for r in rows %}<tr><td>{{r['telegram_id']}}</td><td>{{r['username'] or '—'}}</td><td>{{r['first_name'] or '—'}}</td><td>{{r['balance']}}</td><td><a class='btn secondary' href='/admin/user/{{r['telegram_id']}}'>مشاهده و مدیریت</a></td></tr>{% endfor %}</table></div>{{ pager|safe }}{% else %}<div class='empty'><div class='ic'>👥</div>{% if q %}کاربری مطابق جستجو پیدا نشد.{% else %}کاربری ثبت نشده است.{% endif %}</div>{% endif %}</div>""").render(rows=page_users, q=q_user, pager=usr_pager); title="کاربران"
     elif section=="home":
         layout=get_home_layout()
         rows=home_layout_rows(layout)
@@ -1292,8 +1674,46 @@ function ucRefreshPreview(){
             preview_ts=preview_ts,
         )
         title = "کارت مصرف"
-    else: body=_JINJA.from_string("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 پنل‌ها</a><a href='/admin?section=products'>🛍 محصولات</a><a href='/admin?section=users'>👥 کاربران</a></div></div><div class='card'><h2>فروش ۷ روز اخیر</h2>{% if sales_max > 0 %}<div class='spark'>{% for d in sales %}<div class='spark-col' title='{{ d.date }}: {{ d.total }} تومان ({{ d.count }} سفارش)'><div class='spark-bar' style='height: {{ (d.total / sales_max * 100) | round(0, 'floor') | int }}%'></div><small>{{ d.label }}</small></div>{% endfor %}</div><p class='muted'>مجموع هفته: {{ sales_week_total }} تومان</p>{% else %}<p class='muted'>هنوز فروشی در این هفته ثبت نشده است.</p>{% endif %}</div><div class='card'><h2>وضعیت سرورها</h2>{% if servers %}<table class='table'><thead><tr><th>سرور</th><th>نوع</th><th>وضعیت</th></tr></thead><tbody>{% for sv in servers %}<tr><td>{{ sv.name }}</td><td><span class='pill'>{{ {'xui':'3x-ui','pasarguard':'پاسارگارد'}[sv.type] if sv.type in ['xui','pasarguard'] else sv.type }}</span></td><td>{% if sv.alive is none %}<span class='pill'>غیرفعال</span>{% elif sv.alive %}<span class='pill ok'>متصل</span>{% else %}<span class='pill bad'>قطع</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% else %}<p class='muted'>هنوز پنلی اضافه نشده است.</p>{% endif %}</div>""").render(stats=stats, sales=sales, sales_max=sales_max, sales_week_total=sales_week_total, servers=servers); title="نمای کلی"
-    connection.close(); return web_render(section,title,body,request)
+    else:
+        recent_orders = connection.execute(
+            "SELECT o.id, o.telegram_id, o.status, o.amount, o.created_at, p.name AS product_name, u.username, u.first_name "
+            "FROM orders o LEFT JOIN products p ON p.id = o.product_id "
+            "LEFT JOIN users u ON u.telegram_id = o.telegram_id ORDER BY o.id DESC LIMIT 6"
+        ).fetchall()
+        recent_orders = [dict(r) for r in recent_orders]
+        status_labels = {
+            "approved": ("تأییدشده", "ok"),
+            "pending": ("در انتظار", "info"),
+            "rejected": ("ردشده", "bad"),
+            "expired": ("منقضی", "off"),
+            "cancelled": ("لغوشده", "off"),
+        }
+        body=_JINJA.from_string("""<div class='grid'>{% for k,v in stats.items() %}<div class='stat'><div class='ic'>{% if k=='users' %}👥{% elif k=='products' %}🛍{% elif k=='panels' %}🌐{% else %}✅{% endif %}</div><small>{{{'users':'کاربران','products':'محصولات فعال','panels':'پنل‌های فعال','orders':'اشتراک‌های تحویل‌شده'}[k]}}</small><b>{{v}}</b></div>{% endfor %}</div><div class='card'><h2>دسترسی سریع</h2><div class='quick'><a href='/admin?section=panels'>🌐 پنل‌ها</a><a href='/admin?section=products'>🛍 محصولات</a><a href='/admin?section=orders'>🧾 سفارش‌ها</a><a href='/admin?section=users'>👥 کاربران</a></div></div><div class='card'><h2>فروش ۷ روز اخیر</h2>{% if sales_max > 0 %}<div class='spark'>{% for d in sales %}<div class='spark-col' title='{{ d.date }}: {{ d.total }} تومان ({{ d.count }} سفارش)'><div class='spark-bar' style='height: {{ (d.total / sales_max * 100) | round(0, 'floor') | int }}%'></div><small>{{ d.label }}</small></div>{% endfor %}</div><p class='muted'>مجموع هفته: {{ sales_week_total }} تومان</p>{% else %}<p class='muted'>هنوز فروشی در این هفته ثبت نشده است.</p>{% endif %}</div><div class='card'><div class='section-head'><h2>آخرین سفارش‌ها</h2><a class='btn secondary' href='/admin?section=orders'>مشاهده همه</a></div>{% if recent_orders %}<div class='table-wrap'><table><tr><th>#</th><th>کاربر</th><th>محصول</th><th>مبلغ</th><th>وضعیت</th></tr>{% for o in recent_orders %}{% set st = status_labels.get(o.status, (o.status, 'off')) %}<tr><td>#{{ o.id }}</td><td><a href='/admin/user/{{ o.telegram_id }}'>{{ o.first_name or o.username or o.telegram_id }}</a></td><td>{{ o.product_name or '—' }}</td><td>{{ o.amount }}</td><td><span class='pill {{ st[1] }}'>{{ st[0] }}</span></td></tr>{% endfor %}</table></div>{% else %}<p class='muted'>هنوز سفارشی ثبت نشده است.</p>{% endif %}</div><div class='card'><h2>وضعیت سرورها</h2>{% if servers %}<table class='table'><thead><tr><th>سرور</th><th>نوع</th><th>وضعیت</th></tr></thead><tbody>{% for sv in servers %}<tr><td>{{ sv.name }}</td><td><span class='pill'>{{ {'xui':'3x-ui','pasarguard':'پاسارگارد'}[sv.type] if sv.type in ['xui','pasarguard'] else sv.type }}</span></td><td>{% if sv.alive is none %}<span class='pill'>غیرفعال</span>{% elif sv.alive %}<span class='pill ok'>متصل</span>{% else %}<span class='pill bad'>قطع</span>{% endif %}</td></tr>{% endfor %}</tbody></table>{% else %}<p class='muted'>هنوز پنلی اضافه نشده است.</p>{% endif %}</div>""").render(stats=stats, sales=sales, sales_max=sales_max, sales_week_total=sales_week_total, servers=servers, recent_orders=recent_orders, status_labels=status_labels); title="نمای کلی"
+    return body, title
+
+
+@app.get("/admin", response_class=HTMLResponse)
+async def web_admin(request: Request):
+    if not web_guard(request):
+        return web_login_page()
+    section = request.query_params.get("section", "dashboard")
+    if section == "backups":
+        return RedirectResponse("/admin/backups", status_code=303)
+    sales = sales_last_days()
+    sales_max = max((d["total"] for d in sales), default=0)
+    sales_week_total = sum(d["total"] for d in sales)
+    servers = await panel_server_status_async()
+    connection = get_db()
+    try:
+        result = await _render_admin_section(
+            section, request, connection, sales, sales_max, sales_week_total, servers
+        )
+    finally:
+        connection.close()
+    if isinstance(result, Response):
+        return result
+    body, title = result
+    return web_render(section, title, body, request)
 
 @app.post("/admin/login")
 async def web_login(request: Request):
@@ -1304,8 +1724,19 @@ async def web_login(request: Request):
         return web_login_page(f"تلاش‌های ناموفق زیاد بوده است؛ {LOGIN_LOCKOUT_SECONDS // 60} دقیقه دیگر دوباره امتحان کن.")
     if expected and secrets.compare_digest(password, expected):
         _LOGIN_ATTEMPTS.pop(client_ip, None)
-        token=secrets.token_urlsafe(32); WEB_SESSIONS[token]={"expires": time.time()+WEB_SESSION_TTL}
-        response=RedirectResponse("/admin",status_code=303); response.set_cookie(WEB_SESSION_COOKIE, token, httponly=True, samesite="strict", secure=os.getenv("WEB_COOKIE_SECURE","0")=="1", max_age=WEB_SESSION_TTL); return response
+        token=secrets.token_urlsafe(32)
+        csrf_token=secrets.token_urlsafe(24)
+        WEB_SESSIONS[token]={"expires": time.time()+WEB_SESSION_TTL, "csrf": csrf_token}
+        response=RedirectResponse("/admin",status_code=303)
+        response.set_cookie(
+            WEB_SESSION_COOKIE,
+            token,
+            httponly=True,
+            samesite="strict",
+            secure=_is_https_request(request),
+            max_age=WEB_SESSION_TTL,
+        )
+        return response
     if expected:
         _record_failed_login(client_ip)
     return web_login_page("رمز نادرست است یا WEB_ADMIN_PASSWORD تنظیم نشده.")
@@ -1714,7 +2145,7 @@ async def web_category_new(panel_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     con = get_db(); panel = con.execute("select id,name from xui_panels where id=? and active=1", (panel_id,)).fetchone(); con.close()
     if not panel: return web_render("panels", "پنل پیدا نشد", "<div class='card'>پنل فعال وجود ندارد.</div>", request)
-    body = """<div class='card'><h2>افزودن دسته‌بندی و انتخاب inbound</h2><p class='muted'>نام دسته را وارد کن؛ inboundهای واقعی پنل از دکمه دریافت می‌شوند.</p><form method='post' class='form-grid'><div class='field'><label>نام دسته‌بندی</label><input name='name' required placeholder='مثلاً VIP ایران'></div><div class='field'><label>Inboundهای فعال پنل</label><div id='inbounds' class='muted'>برای دریافت inbound روی دکمه بزن.</div><button type='button' class='btn secondary' id='load-inbounds'>دریافت inboundهای پنل</button></div><input type='hidden' name='inbound_ids' id='inbound_ids'><div class='form-actions'><button class='btn'>ذخیره دسته‌بندی</button><a href='/admin/panel/%s' class='btn secondary'>انصراف</a></div></form></div><script>(function(){var btn=document.getElementById('load-inbounds'),box=document.getElementById('inbounds'),hidden=document.getElementById('inbound_ids');btn.onclick=async function(){btn.disabled=true;try{var r=await fetch('/admin/panel/%s/inbounds');var d=await r.json();if(!d.ok){box.textContent=d.message;return}box.innerHTML=d.items.map(function(x){return '<label style="display:block;margin:8px 0"><input type="checkbox" value="'+x.id+'"> '+x.id+' | '+x.remark+' | '+x.protocol+':'+x.port+'</label>'}).join('');box.querySelectorAll('input').forEach(function(i){i.onchange=function(){hidden.value=Array.from(box.querySelectorAll('input:checked')).map(function(x){return x.value}).join(',')}})}finally{btn.disabled=false}}})();</script>""" % (panel_id, panel_id)
+    body = """<div class='card'><h2>افزودن دسته‌بندی و انتخاب inbound</h2><p class='muted'>نام دسته را وارد کن؛ inboundهای واقعی پنل از دکمه دریافت می‌شوند.</p><form method='post' class='form-grid'><div class='field'><label>نام دسته‌بندی</label><input name='name' required placeholder='مثلاً VIP ایران'></div><div class='field'><label>Inboundهای فعال پنل</label><div id='inbounds' class='muted'>برای دریافت inbound روی دکمه بزن.</div><button type='button' class='btn secondary' id='load-inbounds'>دریافت inboundهای پنل</button></div><input type='hidden' name='inbound_ids' id='inbound_ids'><div class='form-actions'><button class='btn'>ذخیره دسته‌بندی</button><a href='/admin/panel/%s' class='btn secondary'>انصراف</a></div></form></div><script>(function(){var btn=document.getElementById('load-inbounds'),box=document.getElementById('inbounds'),hidden=document.getElementById('inbound_ids');btn.onclick=async function(){btn.disabled=true;try{var r=await fetch('/admin/panel/%s/inbounds');var d=await r.json();if(!d.ok){box.textContent=d.message;return}box.textContent='';(d.items||[]).forEach(function(x){var lbl=document.createElement('label');lbl.style.display='block';lbl.style.margin='8px 0';var cb=document.createElement('input');cb.type='checkbox';cb.value=String(x.id);cb.onchange=function(){hidden.value=Array.from(box.querySelectorAll('input:checked')).map(function(el){return el.value}).join(',')};lbl.appendChild(cb);lbl.appendChild(document.createTextNode(' '+String(x.id)+' | '+String(x.remark||'')+' | '+String(x.protocol||'')+':'+String(x.port||'')));box.appendChild(lbl)})}finally{btn.disabled=false}}})();</script>""" % (panel_id, panel_id)
     return web_render("panels", "افزودن دسته‌بندی", body, request)
 
 @app.get("/admin/panel/{panel_id}/inbounds")
@@ -1974,8 +2405,11 @@ async def web_user_balance(telegram_id: int, request: Request):
     if not web_guard(request): return RedirectResponse("/admin", status_code=303)
     try: amount=float((await request.form()).get("amount"))
     except (TypeError, ValueError): return web_render("users", "تغییر موجودی", "<div class='card'>مقدار نامعتبر است.</div>", request)
-    con=get_db(); cur=con.execute("update users set balance=balance+? where telegram_id=?", (amount, telegram_id)); con.commit(); con.close()
-    if cur.rowcount == 0: return web_render("users", "تغییر موجودی", "<div class='card'>کاربر پیدا نشد.</div>", request)
+    if amount == 0:
+        return web_render("users", "تغییر موجودی", "<div class='card'>مقدار تغییر موجودی باید غیرصفر باشد.</div>", request)
+    res = adjust_balance(telegram_id, amount, "admin_adjust", admin_id=None, note="تغییر موجودی از وب‌پنل")
+    if not res.get("success"):
+        return web_render("users", "تغییر موجودی", f"<div class='card'><p>{html.escape(str(res.get('message') or 'تغییر موجودی انجام نشد.'))}</p><a class='btn secondary' href='/admin/user/{telegram_id}'>بازگشت</a></div>", request)
     return RedirectResponse(f"/admin/user/{telegram_id}", status_code=303)
 
 async def web_panel_status(request: Request):
@@ -2042,11 +2476,11 @@ def web_toggle_theme(request: Request):
     current = request.cookies.get("lite_theme", "light")
     target = request.query_params.get("to", "")
     next_theme = target if target in ("light", "dark") else ("dark" if current != "dark" else "light")
-    back = str(request.query_params.get("back") or request.query_params.get("section") or "/admin")
-    if not back.startswith("/admin"):
+    back = str(request.query_params.get("back") or request.query_params.get("section") or "/admin").strip()
+    if not back.startswith("/admin") or back.startswith("//") or "\\" in back or "\r" in back or "\n" in back:
         back = "/admin"  # never bounce off the panel
     response = RedirectResponse(back, status_code=303)
-    response.set_cookie("lite_theme", next_theme, max_age=365 * 86400, httponly=False, samesite="strict")
+    response.set_cookie("lite_theme", next_theme, max_age=365 * 86400, httponly=False, samesite="strict", secure=_is_https_request(request))
     return response
 
 
@@ -2170,7 +2604,9 @@ async def web_gateway_provider_delete(provider_id: int, request: Request):
 @app.post("/admin/logout")
 async def web_logout(request: Request):
     token=request.cookies.get(WEB_SESSION_COOKIE); WEB_SESSIONS.pop(token, None)
-    response=RedirectResponse("/admin",status_code=303); response.delete_cookie(WEB_SESSION_COOKIE); return response
+    response=RedirectResponse("/admin",status_code=303)
+    response.delete_cookie(WEB_SESSION_COOKIE, secure=_is_https_request(request))
+    return response
 
 DATABASE_FILE = Path(os.getenv("DATABASE_FILE", str(BASE_DIR / "bot.db")))
 if not DATABASE_FILE.is_absolute():
@@ -5327,7 +5763,11 @@ def get_user_approved_orders(telegram_id: int):
 def get_bot_setting(key: str, default: str = "") -> str:
     connection = get_db()
     try:
-        row = connection.execute("SELECT value FROM bot_settings WHERE key = ?", (key,)).fetchone()
+        try:
+            row = connection.execute("SELECT value FROM bot_settings WHERE key = ?", (key,)).fetchone()
+        except sqlite3.OperationalError:
+            # The table is created by init_database; before that only env defaults exist.
+            return default
     finally:
         connection.close()
     return row["value"] if row else default

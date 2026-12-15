@@ -37,15 +37,22 @@ def store(tmp_path, monkeypatch):
     return type("Store", (), {"panel_id": panel_id, "category_id": category_id})
 
 
+def _authed_client():
+    from fastapi.testclient import TestClient
+    bot.WEB_SESSIONS.clear()
+    bot.WEB_SESSIONS["test-session"] = {"expires": bot.time.time() + 3600}
+    c = TestClient(bot.app)
+    c.cookies.set(bot.WEB_SESSION_COOKIE, "test-session")
+    csrf = bot._get_csrf_token(type("Req", (), {"cookies": {bot.WEB_SESSION_COOKIE: "test-session"}})())
+    c.headers.update({"X-CSRF-Token": csrf})
+    return c
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "DATABASE_FILE", tmp_path / "plan-web.db")
     bot.init_database()
-    bot.WEB_SESSIONS.clear()
-    monkeypatch.setattr(bot, "web_guard", lambda request: True)
-    from fastapi.testclient import TestClient
-
-    return TestClient(bot.app)
+    return _authed_client()
 
 
 def _make_plan(store, **overrides):

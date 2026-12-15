@@ -543,6 +543,8 @@ def test_web_panel_usage_card_settings_and_live_preview(bot_env):
     _open_valid_image(prev.content)
 
     # Save settings persists to DB
+    sess_token = client.cookies.get(bot_env.WEB_SESSION_COOKIE)
+    csrf_token = bot_env.WEB_SESSIONS[sess_token]["csrf"]
     save = client.post(
         "/admin/usage-card/save",
         data={
@@ -555,6 +557,7 @@ def test_web_panel_usage_card_settings_and_live_preview(bot_env):
             "calendar": "gregorian",
             "accent_color": "#22d3ee",
         },
+        headers={"X-CSRF-Token": csrf_token},
         follow_redirects=False,
     )
     assert save.status_code == 303

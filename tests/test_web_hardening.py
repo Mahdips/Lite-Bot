@@ -49,13 +49,20 @@ def _dashboard(client):
     return "dashboard" if response.status_code == 200 else str(response.status_code)
 
 
+def _csrf_headers(client):
+    token = client.cookies.get(bot.WEB_SESSION_COOKIE)
+    record = bot.WEB_SESSIONS.get(token) or {}
+    return {"X-CSRF-Token": record.get("csrf", "")}
+
+
 def test_changing_the_password_invalidates_existing_sessions(client):
     _login(client)
     assert _dashboard(client) == "dashboard"
+    headers = _csrf_headers(client)
 
     response = client.post("/admin/runtime/config", data={
         "web_password": "brand-new-password", "web_password_again": "brand-new-password",
-    }, follow_redirects=False)
+    }, headers=headers, follow_redirects=False)
     # The env write may fail in a test sandbox; the sessions must be cleared regardless.
     assert _dashboard(client) == "login-page", "the old cookie still works after the password change"
 
@@ -63,16 +70,18 @@ def test_changing_the_password_invalidates_existing_sessions(client):
 def test_logout_is_post_and_removes_the_session(client):
     _login(client)
     assert _dashboard(client) == "dashboard"
+    headers = _csrf_headers(client)
     assert client.get("/admin/logout", follow_redirects=False).status_code == 405, "a GET logout would let any page log the admin out"
-    assert client.post("/admin/logout", follow_redirects=False).status_code == 303
+    assert client.post("/admin/logout", headers=headers, follow_redirects=False).status_code == 303
     assert _dashboard(client) == "login-page", "the session must be gone"
 
 
 def test_password_change_keeps_working_with_the_new_password(client, monkeypatch):
     _login(client)
+    headers = _csrf_headers(client)
     client.post("/admin/runtime/config", data={
         "web_password": "brand-new-password", "web_password_again": "brand-new-password",
-    }, follow_redirects=False)
+    }, headers=headers, follow_redirects=False)
     # Log in again with the new password. web_login reads the variable from the
     # environment; the runtime route writes it there when it succeeds.
     monkeypatch.setenv("WEB_ADMIN_PASSWORD", "brand-new-password")

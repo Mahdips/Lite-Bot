@@ -353,6 +353,8 @@ def test_web_panel_channels_crud_and_admin_verification(tmp_path, monkeypatch):
     client = TestClient(store.app)
     store.WEB_SESSIONS["sess-ch"] = {"expires": store.time.time() + 3600}
     client.cookies.set(store.WEB_SESSION_COOKIE, "sess-ch")
+    csrf = store._get_csrf_token(type("Req", (), {"cookies": {store.WEB_SESSION_COOKIE: "sess-ch"}})())
+    csrf_headers = {"X-CSRF-Token": csrf}
 
     # GET channels section renders
     r_get = client.get("/admin?section=channels")
@@ -364,6 +366,7 @@ def test_web_panel_channels_crud_and_admin_verification(tmp_path, monkeypatch):
     r_bad = client.post(
         "/admin/channels/add",
         data={"channel_type": "public", "chat_id": "@sample_ch", "title": "تست"},
+        headers=csrf_headers,
         follow_redirects=False,
     )
     assert r_bad.status_code == 303
@@ -375,6 +378,7 @@ def test_web_panel_channels_crud_and_admin_verification(tmp_path, monkeypatch):
     r_ok = client.post(
         "/admin/channels/add",
         data={"channel_type": "public", "chat_id": "@sample_ch", "title": "کانال نمونه", "sort_order": "10"},
+        headers=csrf_headers,
         follow_redirects=False,
     )
     assert r_ok.status_code == 303
@@ -386,13 +390,14 @@ def test_web_panel_channels_crud_and_admin_verification(tmp_path, monkeypatch):
     ch_id = rows[0]["id"]
 
     # Toggle off & global switch off
-    r_tog = client.post(f"/admin/channels/{ch_id}/toggle", follow_redirects=False)
+    r_tog = client.post(f"/admin/channels/{ch_id}/toggle", headers=csrf_headers, follow_redirects=False)
     assert r_tog.status_code == 303
     assert membership.list_required_channels(store.get_db, active_only=True) == []
 
     r_glob = client.post(
         "/admin/channels/global",
         data={"cache_ttl": "35"},  # enabled omitted => off
+        headers=csrf_headers,
         follow_redirects=False,
     )
     assert r_glob.status_code == 303
@@ -400,7 +405,7 @@ def test_web_panel_channels_crud_and_admin_verification(tmp_path, monkeypatch):
     assert membership.get_membership_cache_ttl(store.get_bot_setting) == 35
 
     # Delete channel
-    r_del = client.post(f"/admin/channels/{ch_id}/delete", follow_redirects=False)
+    r_del = client.post(f"/admin/channels/{ch_id}/delete", headers=csrf_headers, follow_redirects=False)
     assert r_del.status_code == 303
     assert membership.list_required_channels(store.get_db) == []
 

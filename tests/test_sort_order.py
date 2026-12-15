@@ -141,6 +141,8 @@ def _client(store):
     client = TestClient(store.app, raise_server_exceptions=False)
     store.WEB_SESSIONS["s"] = {"expires": store.time.time() + 999}
     client.cookies.set(store.WEB_SESSION_COOKIE, "s")
+    csrf = store._get_csrf_token(type("Req", (), {"cookies": {store.WEB_SESSION_COOKIE: "s"}})())
+    client.headers.update({"X-CSRF-Token": csrf})
     return client
 
 

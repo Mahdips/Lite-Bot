@@ -78,6 +78,9 @@ def test_saving_the_brand_from_the_settings_page_changes_what_customers_read(sto
     import re
 
     data = {name: value for name, value in re.findall(r"name='([a-z_]+)'[^>]*value='([^']*)'", page)}
+    csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', page)
+    if csrf_match:
+        data["csrf_token"] = csrf_match.group(1)
     data["brand_name"] = "Hyper VPN"
     response = client.post("/admin/runtime/config", data=data, follow_redirects=False)
     assert response.status_code in (302, 303)

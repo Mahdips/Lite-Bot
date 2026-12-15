@@ -375,9 +375,10 @@ def test_web_product_delete_removes_product_from_admin_listing(tmp_path, monkeyp
     from fastapi.testclient import TestClient
     client = TestClient(bot.app)
     client.cookies.set(bot.WEB_SESSION_COOKIE, "delete-visible")
+    csrf = bot._get_csrf_token(type("Req", (), {"cookies": {bot.WEB_SESSION_COOKIE: "delete-visible"}})())
     before = client.get("/admin", params={"section": "products"})
     assert "visible-product" in before.text
-    response = client.post(f"/admin/product/{product_id}/delete", follow_redirects=False)
+    response = client.post(f"/admin/product/{product_id}/delete", headers={"X-CSRF-Token": csrf}, follow_redirects=False)
     assert response.status_code == 303
     after = client.get("/admin", params={"section": "products"})
     assert "visible-product" not in after.text

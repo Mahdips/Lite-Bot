@@ -8,7 +8,17 @@ import bot
 
 
 def _enable_admin_panel(monkeypatch):
-    monkeypatch.setattr(bot, "web_guard", lambda request: True)
+    bot.WEB_SESSIONS.clear()
+    bot.WEB_SESSIONS["test-session"] = {"expires": bot.time.time() + 3600}
+
+
+def _authed_client():
+    from fastapi.testclient import TestClient
+    c = TestClient(bot.app)
+    c.cookies.set(bot.WEB_SESSION_COOKIE, "test-session")
+    csrf = bot._get_csrf_token(type("Req", (), {"cookies": {bot.WEB_SESSION_COOKIE: "test-session"}})())
+    c.headers.update({"X-CSRF-Token": csrf})
+    return c
 
 
 def _make_product(tmp_path, monkeypatch):
@@ -24,7 +34,7 @@ def test_web_product_edit_page_renders_existing_values(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     _enable_admin_panel(monkeypatch)
     product_id, _ = _make_product(tmp_path, monkeypatch)
-    client = TestClient(bot.app)
+    client = _authed_client()
     response = client.get(f"/admin/product/{product_id}/edit")
     assert response.status_code == 200
     assert "ویرایش Config" in response.text
@@ -43,7 +53,7 @@ def test_web_product_edit_save_updates_product_and_keeps_orders(tmp_path, monkey
     connection.commit()
     connection.close()
 
-    client = TestClient(bot.app)
+    client = _authed_client()
     response = client.post(
         f"/admin/product/{product_id}/edit",
         data={"name": "new", "duration_days": "60", "volume_gb": "25", "price": "250", "category_id": str(category_id)},
@@ -63,7 +73,7 @@ def test_web_product_edit_rejects_duplicate_name(tmp_path, monkeypatch):
     _enable_admin_panel(monkeypatch)
     product_id, category_id = _make_product(tmp_path, monkeypatch)
     bot.create_product("taken", 30, 10, 100, category_id)
-    client = TestClient(bot.app)
+    client = _authed_client()
     response = client.post(
         f"/admin/product/{product_id}/edit",
         data={"name": "taken", "duration_days": "60", "volume_gb": "25", "price": "250", "category_id": str(category_id)},

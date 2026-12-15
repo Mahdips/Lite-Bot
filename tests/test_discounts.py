@@ -512,6 +512,9 @@ def test_web_panel_discounts_crud_and_csv(fresh_db):
     client = TestClient(bot.app)
     r_login = client.post("/admin/login", data={"password": "testpass"}, follow_redirects=False)
     assert r_login.status_code in (302, 303)
+    sess_token = client.cookies.get(bot.WEB_SESSION_COOKIE)
+    csrf_token = bot.WEB_SESSIONS[sess_token]["csrf"]
+    csrf_headers = {"X-CSRF-Token": csrf_token}
 
     r_page = client.get("/admin?section=discounts")
     assert r_page.status_code == 200
@@ -531,6 +534,7 @@ def test_web_panel_discounts_crud_and_csv(fresh_db):
             "active": "1",
             "note": "تست وب‌پنل",
         },
+        headers=csrf_headers,
         follow_redirects=False,
     )
     assert r_new.status_code == 303
@@ -545,6 +549,7 @@ def test_web_panel_discounts_crud_and_csv(fresh_db):
             "discount_value": "10000",
             "active": "1",
         },
+        headers=csrf_headers,
         follow_redirects=False,
     )
     assert r_batch.status_code == 303
@@ -563,7 +568,7 @@ def test_web_panel_discounts_crud_and_csv(fresh_db):
     codes = discounts.list_discount_codes(bot.get_db, search="WEB20")
     assert len(codes) == 1
     cid = codes[0]["id"]
-    assert client.post(f"/admin/discounts/{cid}/toggle", follow_redirects=False).status_code == 303
+    assert client.post(f"/admin/discounts/{cid}/toggle", headers=csrf_headers, follow_redirects=False).status_code == 303
     assert discounts.list_discount_codes(bot.get_db, search="WEB20")[0]["active"] == 0
-    assert client.post(f"/admin/discounts/{cid}/delete", follow_redirects=False).status_code == 303
+    assert client.post(f"/admin/discounts/{cid}/delete", headers=csrf_headers, follow_redirects=False).status_code == 303
     assert len(discounts.list_discount_codes(bot.get_db, search="WEB20")) == 0

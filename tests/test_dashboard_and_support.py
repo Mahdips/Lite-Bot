@@ -28,6 +28,7 @@ def client(tmp_path, monkeypatch):
     bot.WEB_SESSIONS["test-session"] = {"expires": bot.time.time() + 3600}
     if hasattr(bot.panel_server_status, "_cache"):
         bot.panel_server_status._cache = None
+    bot._PANEL_STATUS_CACHE = None
     from fastapi.testclient import TestClient
 
     c = TestClient(bot.app)
