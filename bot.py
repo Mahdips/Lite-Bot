@@ -57,6 +57,7 @@ from admin_control import (
     validate_config_updates,
     validate_gateway_card,
 )
+from texts import TEXTS as CENTRAL_TEXTS, t as tr
 
 BASE_DIR = Path(__file__).parent
 # On Railway the /app tree is rebuilt on every redeploy, so persisted settings
@@ -2865,419 +2866,560 @@ def ensure_product_columns(connection) -> None:
 
 def init_database():
     connection = get_db()
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS app_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER UNIQUE NOT NULL,
-            username TEXT,
-            first_name TEXT,
-            balance REAL NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-    # افزودن ستون balance برای دیتابیس‌های قدیمی که این ستون را ندارند
     try:
         connection.execute(
-            "ALTER TABLE users ADD COLUMN balance REAL NOT NULL DEFAULT 0"
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
         )
-        connection.commit()
-    except sqlite3.OperationalError:
-        pass
 
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS xui_panels (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            base_url TEXT NOT NULL,
-            api_token TEXT NOT NULL,
-            subscription_url TEXT,
-            active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-
-    # ستون‌های افزوده‌شده برای دیتابیس‌های قدیمی
-    try:
-        connection.execute("ALTER TABLE xui_panels ADD COLUMN subscription_url TEXT")
-        connection.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    # نوع پنل مشخص می‌کند کدام کلاینت API استفاده شود. پنل‌های قدیمی
-    # همگی 3x-ui هستند؛ PasarGuard بعداً از وب‌پنل یا ربات اضافه می‌شود.
-    try:
-        connection.execute("ALTER TABLE xui_panels ADD COLUMN panel_type TEXT NOT NULL DEFAULT 'xui'")
-        connection.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS xui_panel_settings (
-            panel_id INTEGER PRIMARY KEY,
-            subscription_template TEXT,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY(panel_id) REFERENCES xui_panels(id)
-        )
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS categories (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            panel_id INTEGER,
-            inbound_ids TEXT,
-            active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(panel_id)
-                REFERENCES xui_panels(id)
-        )
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS products (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            -- uniqueness of LIVE names is the partial unique index on name_key;
-            -- the column-level UNIQUE here would also bind soft-deleted rows and
-            -- block re-creating a product with the same name
-            name TEXT NOT NULL,
-            duration_days INTEGER NOT NULL,
-            volume_gb REAL NOT NULL,
-            price REAL NOT NULL,
-            active INTEGER NOT NULL DEFAULT 1,
-            category_id INTEGER,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(category_id)
-                REFERENCES categories(id)
-        )
-        """
-    )
-
-    # کانفیگ دلخواه یک قلمِ جدا در همین جدول است (kind='custom'):
-    #   volume_gb / duration_days = حداقل حجم / حداقل مدت (مدت همیشه ۱)
-    #   price                     = کوچک‌ترین بسته (حداقل حجم × قیمت هر گیگ)؛ فقط برای نمایش
-    #   price_per_gb              = قیمت هر گیگ
-    #   max_volume_gb / max_days  = حداکثر حجم / حداکثر مدت
-    #   extra_30d_discount_percent = درصد تخفیف به ازای هر ۳۰ روزِ بیش از ۳۰ روزِ اول
-    # price_per_30_days و price_per_day از مدل‌های قبلی مانده‌اند و خوانده نمی‌شوند.
-    for column in (
-        "kind TEXT NOT NULL DEFAULT 'product'", "price_per_gb REAL", "price_per_30_days REAL",
-        "price_per_day REAL", "max_volume_gb REAL", "max_days INTEGER", "extra_30d_discount_percent REAL",
-        "sort_order INTEGER",
-        "name_key TEXT",
-    ):
-        try:
-            connection.execute(f"ALTER TABLE products ADD COLUMN {column}")
-            connection.commit()
-        except sqlite3.OperationalError:
-            pass
-
-    ensure_product_columns(connection)
-
-    # افزودن ستون category_id برای دیتابیس‌های قدیمی
-    try:
         connection.execute(
-            "ALTER TABLE products ADD COLUMN category_id INTEGER"
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER UNIQUE NOT NULL,
+                username TEXT,
+                first_name TEXT,
+                balance REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
         )
+        # افزودن ستون balance برای دیتابیس‌های قدیمی که این ستون را ندارند
+        try:
+            connection.execute(
+                "ALTER TABLE users ADD COLUMN balance REAL NOT NULL DEFAULT 0"
+            )
+            connection.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS xui_panels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                base_url TEXT NOT NULL,
+                api_token TEXT NOT NULL,
+                subscription_url TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # ستون‌های افزوده‌شده برای دیتابیس‌های قدیمی
+        try:
+            connection.execute("ALTER TABLE xui_panels ADD COLUMN subscription_url TEXT")
+            connection.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        # نوع پنل مشخص می‌کند کدام کلاینت API استفاده شود. پنل‌های قدیمی
+        # همگی 3x-ui هستند؛ PasarGuard بعداً از وب‌پنل یا ربات اضافه می‌شود.
+        try:
+            connection.execute("ALTER TABLE xui_panels ADD COLUMN panel_type TEXT NOT NULL DEFAULT 'xui'")
+            connection.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS xui_panel_settings (
+                panel_id INTEGER PRIMARY KEY,
+                subscription_template TEXT,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(panel_id) REFERENCES xui_panels(id)
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                panel_id INTEGER,
+                inbound_ids TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(panel_id)
+                    REFERENCES xui_panels(id)
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                -- uniqueness of LIVE names is the partial unique index on name_key;
+                -- the column-level UNIQUE here would also bind soft-deleted rows and
+                -- block re-creating a product with the same name
+                name TEXT NOT NULL,
+                duration_days INTEGER NOT NULL,
+                volume_gb REAL NOT NULL,
+                price REAL NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                category_id INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(category_id)
+                    REFERENCES categories(id)
+            )
+            """
+        )
+
+        # کانفیگ دلخواه یک قلمِ جدا در همین جدول است (kind='custom'):
+        #   volume_gb / duration_days = حداقل حجم / حداقل مدت (مدت همیشه ۱)
+        #   price                     = کوچک‌ترین بسته (حداقل حجم × قیمت هر گیگ)؛ فقط برای نمایش
+        #   price_per_gb              = قیمت هر گیگ
+        #   max_volume_gb / max_days  = حداکثر حجم / حداکثر مدت
+        #   extra_30d_discount_percent = درصد تخفیف به ازای هر ۳۰ روزِ بیش از ۳۰ روزِ اول
+        # price_per_30_days و price_per_day از مدل‌های قبلی مانده‌اند و خوانده نمی‌شوند.
+        for column in (
+            "kind TEXT NOT NULL DEFAULT 'product'", "price_per_gb REAL", "price_per_30_days REAL",
+            "price_per_day REAL", "max_volume_gb REAL", "max_days INTEGER", "extra_30d_discount_percent REAL",
+            "sort_order INTEGER",
+            "name_key TEXT",
+        ):
+            try:
+                connection.execute(f"ALTER TABLE products ADD COLUMN {column}")
+                connection.commit()
+            except sqlite3.OperationalError:
+                pass
+
+        ensure_product_columns(connection)
+
+        # افزودن ستون category_id برای دیتابیس‌های قدیمی
+        try:
+            connection.execute(
+                "ALTER TABLE products ADD COLUMN category_id INTEGER"
+            )
+            connection.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inventory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                config TEXT UNIQUE NOT NULL,
+                product_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'available',
+                added_at TEXT NOT NULL,
+                sold_to INTEGER,
+                sold_at TEXT,
+                FOREIGN KEY(product_id)
+                    REFERENCES products(id)
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER NOT NULL,
+                product_id INTEGER NOT NULL,
+                amount REAL NOT NULL,
+
+                status TEXT NOT NULL,
+
+                proof_type TEXT,
+                proof_file_id TEXT,
+                proof_text TEXT,
+
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+
+                approved_at TEXT,
+                approved_by INTEGER,
+
+                rejected_at TEXT,
+                rejected_by INTEGER,
+
+                delivered_config TEXT,
+                xui_email TEXT,
+                subscription_url TEXT,
+                sub_id TEXT,
+                duration_days INTEGER,
+                volume_gb REAL,
+
+                FOREIGN KEY(product_id)
+                    REFERENCES products(id)
+            )
+            """
+        )
+        # اسنپ‌شات مدت/حجم در لحظه خرید روی خود سفارش ثبت می‌شود تا
+        # تغییر یا حذف محصول بعدی روی سفارش‌های قدیمی اثر نگذارد.
+
+        # افزودن ستون‌های اشتراک برای دیتابیس‌های قدیمی
+        for column in ("subscription_url", "sub_id", "duration_days", "volume_gb"):
+            try:
+                connection.execute(f"ALTER TABLE orders ADD COLUMN {column} TEXT")
+                connection.commit()
+            except sqlite3.OperationalError:
+                pass
+
+        # افزودن ستون‌های کد تخفیف روی سفارش‌ها (افزایشی و ایمن روی دیتابیس زنده)
+        for column, definition in (
+            ("discount_code", "TEXT"),
+            ("discount_code_id", "INTEGER"),
+            ("original_amount", "REAL"),
+            ("discount_amount", "REAL NOT NULL DEFAULT 0"),
+        ):
+            try:
+                connection.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+                connection.commit()
+            except sqlite3.OperationalError:
+                pass
+
+        connection.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_products_live_name
+            ON products(name_key) WHERE name_key IS NOT NULL
+            """
+        )
+        # backfill: every existing row gets its name as the live-name key; the delete
+        # path then rewrites it to name##id, freeing the name for reuse
+        connection.execute(
+            "UPDATE products SET name_key = name WHERE name_key IS NULL"
+        )
+        connection.execute(
+            "UPDATE products SET sort_order = 100 WHERE sort_order IS NULL"
+        )
+
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_orders_status
+            ON orders(status)
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_inventory_product_status
+            ON inventory(product_id, status)
+            """
+        )
+
+        # ---- جداول تست رایگان (کاملاً جدا از موجودی فروش) ----
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trial_inventory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                config TEXT UNIQUE NOT NULL,
+                status TEXT NOT NULL DEFAULT 'available',
+                added_at TEXT NOT NULL,
+                given_to INTEGER,
+                given_at TEXT
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_trial_inventory_status
+            ON trial_inventory(status)
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trial_claims (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER UNIQUE NOT NULL,
+                config TEXT NOT NULL,
+                claimed_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # ---- تراکنش‌های کیف پول ----
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS wallet_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER NOT NULL,
+                amount REAL NOT NULL,
+                type TEXT NOT NULL,
+                note TEXT,
+                admin_id INTEGER,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # ---- درخواست‌های شارژ کیف پول (کارت‌به‌کارت) ----
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS topup_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER NOT NULL,
+                amount REAL NOT NULL,
+
+                status TEXT NOT NULL,
+
+                proof_type TEXT,
+                proof_file_id TEXT,
+                proof_text TEXT,
+
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+
+                approved_at TEXT,
+                approved_by INTEGER,
+
+                rejected_at TEXT,
+                rejected_by INTEGER
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_topup_status
+            ON topup_requests(status)
+            """
+        )
+
+        # ---- ویدیوهای آموزش اتصال (بر اساس سیستم‌عامل + کلاینت) ----
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tutorial_videos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                os_key TEXT NOT NULL,
+                client_key TEXT NOT NULL,
+                chat_id TEXT NOT NULL,
+                message_id INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(os_key, client_key)
+            )
+            """
+        )
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trial_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                category_id INTEGER,
+                duration_days INTEGER NOT NULL DEFAULT 1,
+                volume_gb REAL NOT NULL DEFAULT 1,
+                active INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(category_id) REFERENCES categories(id)
+            )
+            """
+        )
+
+        # نمایندگان فروش (groundwork): تخفیف درصدی برای هر کاربر؛ flows بعداً.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS resellers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER UNIQUE NOT NULL,
+                discount_percent INTEGER NOT NULL DEFAULT 0 CHECK (discount_percent BETWEEN 0 AND 100),
+                note TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # متن دکمه/پنل نمایندگی؛ ادمین در وب‌پنل ویرایش می‌کند و در تلگرام نمایش داده می‌شود.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # درگاه‌های پرداخت جانبی (groundwork): crypto و سرویس‌های ریالی دیگر؛
+        # تا وقتی enabled=0 باشد از دید کاربر پنهان‌اند و فقط کارت‌به‌کارت فعال است.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payment_providers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                config_json TEXT,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        for column, definition in (
+            ("xui_email", "TEXT"),
+            ("category_id", "INTEGER"),
+            ("status", "TEXT NOT NULL DEFAULT 'active'"),
+        ):
+            try:
+                connection.execute(f"ALTER TABLE trial_claims ADD COLUMN {column} {definition}")
+                connection.commit()
+            except sqlite3.OperationalError:
+                pass
+
+        # ---- ادمین‌های افزوده‌شده از داخل ربات ----
+        # ادمین‌های اصلی (سوپرادمین) همچنان از ENV (ADMIN_IDS) خوانده
+        # می‌شوند و قابل حذف از این جدول نیستند.
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS admins (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                telegram_id INTEGER UNIQUE NOT NULL,
+                added_by INTEGER,
+                added_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # ---- کانال‌های عضویت اجباری (چندکاناله) ----
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS required_channels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                invite_link TEXT,
+                is_private INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 100,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_required_channels_active_sort
+            ON required_channels(active, sort_order, id)
+            """
+        )
+
+        # ---- سیستم کد تخفیف ----
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discount_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT UNIQUE NOT NULL,
+                discount_type TEXT NOT NULL CHECK (discount_type IN ('percent', 'fixed')),
+                discount_value REAL NOT NULL,
+                max_discount_amount REAL,
+                starts_at TEXT,
+                expires_at TEXT,
+                usage_limit_total INTEGER,
+                usage_limit_per_user INTEGER,
+                min_order_amount REAL NOT NULL DEFAULT 0,
+                allowed_product_ids TEXT,
+                new_users_only INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                note TEXT,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                reserved_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_discount_codes_active
+            ON discount_codes(active, id)
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS discount_redemptions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code_id INTEGER NOT NULL,
+                code TEXT NOT NULL,
+                telegram_id INTEGER NOT NULL,
+                order_id INTEGER NOT NULL,
+                original_amount REAL NOT NULL,
+                discount_amount REAL NOT NULL,
+                final_amount REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'reserved' CHECK (status IN ('reserved', 'used', 'released')),
+                reserved_at TEXT NOT NULL,
+                used_at TEXT,
+                released_at TEXT,
+                FOREIGN KEY(code_id) REFERENCES discount_codes(id),
+                FOREIGN KEY(order_id) REFERENCES orders(id)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_discount_redemptions_code_status
+            ON discount_redemptions(code_id, status)
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_discount_redemptions_user_code_status
+            ON discount_redemptions(telegram_id, code_id, status)
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_discount_redemptions_order
+            ON discount_redemptions(order_id)
+            """
+        )
+
+        # مایگریشن یک‌باره REQUIRED_CHANNEL قدیمی در .env به جدول required_channels
+        migrated_channel = connection.execute(
+            "SELECT value FROM bot_settings WHERE key = '_mig_required_channel_env_v1'"
+        ).fetchone()
+        if not migrated_channel:
+            env_channel = os.getenv("REQUIRED_CHANNEL", "").strip()
+            if env_channel:
+                normalized = env_channel if env_channel.startswith("@") else f"@{env_channel}"
+                if normalized != "@your_channel_username":
+                    now_ts = now_text()
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO required_channels
+                            (chat_id, title, invite_link, is_private, active, sort_order, created_at, updated_at)
+                        VALUES (?, ?, ?, 0, 1, 100, ?, ?)
+                        """,
+                        (
+                            normalized,
+                            normalized.lstrip("@"),
+                            f"https://t.me/{normalized.lstrip('@')}",
+                            now_ts,
+                            now_ts,
+                        ),
+                    )
+            connection.execute(
+                """
+                INSERT OR REPLACE INTO bot_settings (key, value, updated_at)
+                VALUES ('_mig_required_channel_env_v1', '1', ?)
+                """,
+                (now_text(),),
+            )
+
+        # محصولات قدیمیِ موجودی دستی دیگر در فروش قابل استفاده نیستند.
+        # رکورد سفارش‌های قبلی حفظ می‌شود؛ فقط محصول و موجودی دستی غیرفعال/پاک می‌شوند.
+        connection.execute("UPDATE products SET active = 0 WHERE category_id IS NULL")
+        connection.execute("DELETE FROM inventory")
+
         connection.commit()
-    except sqlite3.OperationalError:
-        pass
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS inventory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            config TEXT UNIQUE NOT NULL,
-            product_id INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'available',
-            added_at TEXT NOT NULL,
-            sold_to INTEGER,
-            sold_at TEXT,
-            FOREIGN KEY(product_id)
-                REFERENCES products(id)
-        )
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER NOT NULL,
-            product_id INTEGER NOT NULL,
-            amount REAL NOT NULL,
-
-            status TEXT NOT NULL,
-
-            proof_type TEXT,
-            proof_file_id TEXT,
-            proof_text TEXT,
-
-            created_at TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-
-            approved_at TEXT,
-            approved_by INTEGER,
-            rejected_at TEXT,
-            rejected_by INTEGER,
-
-            delivered_config TEXT,
-            xui_email TEXT,
-            subscription_url TEXT,
-            sub_id TEXT,
-            duration_days INTEGER,
-            volume_gb REAL,
-
-            FOREIGN KEY(product_id)
-                REFERENCES products(id)
-        )
-        """
-    )
-    # اسنپ‌شات مدت/حجم در لحظه خرید روی خود سفارش ثبت می‌شود تا
-    # تغییر یا حذف محصول بعدی روی سفارش‌های قدیمی اثر نگذارد.
-
-    # افزودن ستون‌های اشتراک برای دیتابیس‌های قدیمی
-    for column in ("subscription_url", "sub_id", "duration_days", "volume_gb"):
-        try:
-            connection.execute(f"ALTER TABLE orders ADD COLUMN {column} TEXT")
-            connection.commit()
-        except sqlite3.OperationalError:
-            pass
-
-    connection.execute(
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_products_live_name
-        ON products(name_key) WHERE name_key IS NOT NULL
-        """
-    )
-    # backfill: every existing row gets its name as the live-name key; the delete
-    # path then rewrites it to name##id, freeing the name for reuse
-    connection.execute(
-        "UPDATE products SET name_key = name WHERE name_key IS NULL"
-    )
-    connection.execute(
-        "UPDATE products SET sort_order = 100 WHERE sort_order IS NULL"
-    )
-
-    connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_orders_status
-        ON orders(status)
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_inventory_product_status
-        ON inventory(product_id, status)
-        """
-    )
-
-    # ---- جداول تست رایگان (کاملاً جدا از موجودی فروش) ----
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS trial_inventory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            config TEXT UNIQUE NOT NULL,
-            status TEXT NOT NULL DEFAULT 'available',
-            added_at TEXT NOT NULL,
-            given_to INTEGER,
-            given_at TEXT
-        )
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_trial_inventory_status
-        ON trial_inventory(status)
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS trial_claims (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER UNIQUE NOT NULL,
-            config TEXT NOT NULL,
-            claimed_at TEXT NOT NULL
-        )
-        """
-    )
-
-    # ---- تراکنش‌های کیف پول ----
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS wallet_transactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER NOT NULL,
-            amount REAL NOT NULL,
-            type TEXT NOT NULL,
-            note TEXT,
-            admin_id INTEGER,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-
-    # ---- درخواست‌های شارژ کیف پول (کارت‌به‌کارت) ----
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS topup_requests (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER NOT NULL,
-            amount REAL NOT NULL,
-
-            status TEXT NOT NULL,
-
-            proof_type TEXT,
-            proof_file_id TEXT,
-            proof_text TEXT,
-
-            created_at TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-
-            approved_at TEXT,
-            approved_by INTEGER,
-            rejected_at TEXT,
-            rejected_by INTEGER
-        )
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_topup_status
-        ON topup_requests(status)
-        """
-    )
-
-    # ---- ویدیوهای آموزش اتصال (بر اساس سیستم‌عامل + کلاینت) ----
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tutorial_videos (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            os_key TEXT NOT NULL,
-            client_key TEXT NOT NULL,
-            chat_id TEXT NOT NULL,
-            message_id INTEGER NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(os_key, client_key)
-        )
-        """
-    )
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS trial_settings (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            category_id INTEGER,
-            duration_days INTEGER NOT NULL DEFAULT 1,
-            volume_gb REAL NOT NULL DEFAULT 1,
-            active INTEGER NOT NULL DEFAULT 1,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY(category_id) REFERENCES categories(id)
-        )
-        """
-    )
-
-    # نمایندگان فروش (groundwork): تخفیف درصدی برای هر کاربر؛ flows بعداً.
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS resellers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER UNIQUE NOT NULL,
-            discount_percent INTEGER NOT NULL DEFAULT 0 CHECK (discount_percent BETWEEN 0 AND 100),
-            note TEXT,
-            active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-
-    # متن دکمه/پنل نمایندگی؛ ادمین در وب‌پنل ویرایش می‌کند و در تلگرام نمایش داده می‌شود.
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS bot_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-
-    # درگاه‌های پرداخت جانبی (groundwork): crypto و سرویس‌های ریالی دیگر؛
-    # تا وقتی enabled=0 باشد از دید کاربر پنهان‌اند و فقط کارت‌به‌کارت فعال است.
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS payment_providers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            key TEXT UNIQUE NOT NULL,
-            title TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 0,
-            config_json TEXT,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-
-    for column, definition in (
-        ("xui_email", "TEXT"),
-        ("category_id", "INTEGER"),
-        ("status", "TEXT NOT NULL DEFAULT 'active'"),
-    ):
-        try:
-            connection.execute(f"ALTER TABLE trial_claims ADD COLUMN {column} {definition}")
-            connection.commit()
-        except sqlite3.OperationalError:
-            pass
-
-    # ---- ادمین‌های افزوده‌شده از داخل ربات ----
-    # ادمین‌های اصلی (سوپرادمین) همچنان از ENV (ADMIN_IDS) خوانده
-    # می‌شوند و قابل حذف از این جدول نیستند.
-
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS admins (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            telegram_id INTEGER UNIQUE NOT NULL,
-            added_by INTEGER,
-            added_at TEXT NOT NULL
-        )
-        """
-    )
-
-    # محصولات قدیمیِ موجودی دستی دیگر در فروش قابل استفاده نیستند.
-    # رکورد سفارش‌های قبلی حفظ می‌شود؛ فقط محصول و موجودی دستی غیرفعال/پاک می‌شوند.
-    connection.execute("UPDATE products SET active = 0 WHERE category_id IS NULL")
-    connection.execute("DELETE FROM inventory")
-
-    connection.commit()
-    connection.close()
+    finally:
+        connection.close()
 
 
 # =========================================================
