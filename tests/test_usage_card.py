@@ -55,13 +55,14 @@ def test_render_standard_active_cyan():
 
 
 def test_render_amber_warning_range():
-    # 25% remaining -> amber/orange (15% - 40%)
-    pal = uc.choose_palette(0.25, "active", uc.CardTheme())
-    assert pal["mode"] == "warn"
+    # New blue-glass card: <= 20% remaining -> amber/orange ("warn"), > 20% -> "cyan"
+    pal_warn = uc.choose_palette(0.15, "active", uc.CardTheme())
+    assert pal_warn["mode"] == "warn"
+    assert uc.choose_palette(0.25, "active", uc.CardTheme())["mode"] == "cyan"
     data = uc.UsageCardData(
         config_id=102,
         username="ali_warn",
-        used_bytes=37.5 * GB,
+        used_bytes=42.5 * GB,
         total_bytes=50.0 * GB,
         expiry_ms=FIXED_NOW_MS + 5 * 86_400_000,
         status="active",
@@ -72,9 +73,9 @@ def test_render_amber_warning_range():
 
 
 def test_render_critical_red_under_15_percent():
-    # 10% remaining -> red (<15%)
-    pal = uc.choose_palette(0.10, "active", uc.CardTheme())
-    assert pal["mode"] == "danger"
+    # <= 0 remaining or limited -> danger (red); 10% remaining -> warn (amber)
+    assert uc.choose_palette(0.0, "active", uc.CardTheme())["mode"] == "danger"
+    assert uc.choose_palette(0.10, "active", uc.CardTheme())["mode"] == "warn"
     data = uc.UsageCardData(
         config_id=103,
         username="low_user",
@@ -101,7 +102,7 @@ def test_render_unlimited_volume_and_time():
     buf = uc.render_usage_card(data)
     _open_valid_image(buf.getvalue())
     days_lbl, date_lbl, expired = uc.format_expiry_info(0, now_ms=FIXED_NOW_MS)
-    assert days_lbl == "∞"
+    assert days_lbl == "نامحدود"
     assert date_lbl == ""
     assert expired is False
 
@@ -182,7 +183,7 @@ def test_render_zero_bytes_and_100_percent_used():
 
 def test_render_under_1gb_switches_to_mb():
     num, unit = uc.format_volume_value_unit(450 * MB, digits="fa")
-    assert unit == "مگ"
+    assert unit == "مگابایت"
     assert "۴۵۰" in num
 
     d_mb = uc.UsageCardData(
@@ -197,8 +198,8 @@ def test_render_under_1gb_switches_to_mb():
     _open_valid_image(uc.render_usage_card(d_mb).getvalue())
 
     # Tiny sub-MB positive remaining should still display at least 1 MB, not 0 MB
-    num_tiny, unit_tiny = uc.format_volume_value_unit(128 * 1024, digits="en")
-    assert unit_tiny == "مگ"
+    num_tiny, unit_tiny = uc.format_volume_value_unit(128 * 1024, digits="en", lang="en")
+    assert unit_tiny == "MB"
     assert num_tiny == "1"
 
 
@@ -315,23 +316,20 @@ def test_text_shaping_fit_font_and_non_overlapping_geometry():
 
     # _fit_font shrinks long text inside max_width without exceeding bounds
     S = uc.RENDER_SCALE
-    canvas = Image.new("RGBA", (uc.FINAL_W * S, 400), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(canvas)
     long_text = uc.shape_rtl("سلام VeryLongEnglishUsernameWithoutSpaces1234567890")
-    max_w = 600 * S
-    fitted = uc._fit_font(draw, long_text, max_w, 44, 20, bold=True, scale=S)
-    bb = uc._text_bbox(draw, long_text, fitted)
-    assert (bb[2] - bb[0]) <= max_w
+    fitted, fitted_text = uc._fit_font(long_text, 600, 44, 20, bold=True)
+    assert uc._width(fitted_text, fitted) <= 600
 
-    # Verify ring big_val & big_unit and stats rows never vertically collide
-    for val_text, start_sz in [("۳۷٫۵", 124), ("۱۲۳۴٫۵", 124), ("۰", 128), ("∞", 150)]:
-        f_v = uc._fit_font(draw, val_text, 218 * S * 1.72, start_sz, 72, bold=True, scale=S)
-        bv = uc._text_bbox(draw, val_text, f_v)
+    # Verify hero big_val & caption inside the gauge lens never vertically collide
+    canvas = Image.new("RGB", (uc.FINAL_W * S, 400), (0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    for val_text, start_sz in [("۳۷٫۵", 150), ("۱۲۳۴٫۵", 150), ("۰", 150), ("نامحدود", 92)]:
+        f_v, v_txt = uc._fit_font(val_text, 310, start_sz, 56, bold=True)
+        bv = uc._text_bbox(draw, v_txt, f_v)
         v_bot = -26 * S + (bv[3] - bv[1]) / 2.0
-        u_txt = uc.shape_rtl("ترابایت باقی‌مانده")
-        f_u = uc._fit_font(draw, u_txt, 218 * S * 1.65, 34, 24, bold=False, scale=S)
+        f_u, u_txt = uc._fit_font("ترابایت باقی‌مانده", 300, 40, 28, bold=False)
         bu = uc._text_bbox(draw, u_txt, f_u)
-        u_top = 78 * S - (bu[3] - bu[1]) / 2.0
+        u_top = 82 * S - (bu[3] - bu[1]) / 2.0
         assert (u_top - v_bot) >= 20 * S
 
 
@@ -598,10 +596,126 @@ def test_web_panel_usage_card_settings_and_live_preview(bot_env):
         follow_redirects=False,
     )
     assert save.status_code == 303
-    loaded, _ = uc.load_card_settings_from_db(bot_env.get_bot_setting, bot_env.brand_name)
+    loaded, ver = uc.load_card_settings_from_db(bot_env.get_bot_setting, bot_env.brand_name)
+    assert ver and ver != "1"
     assert loaded.notice_text == "بنر جدید تست"
     assert loaded.brand_name == "برند تست"
+    assert loaded.brand_is_explicit is True
     assert loaded.show_lang_chip is True
     assert loaded.digits == "en"
     assert loaded.calendar == "gregorian"
     assert loaded.accent_color == "#22d3ee"
+
+
+def test_web_panel_usage_card_logo_upload_serve_and_delete(bot_env, tmp_path):
+    from fastapi.testclient import TestClient
+
+    # Point DATABASE_FILE into an isolated data dir so uploaded logos never touch the repo
+    persist_dir = tmp_path / "railway_data"
+    persist_dir.mkdir()
+    db_file = persist_dir / "bot.db"
+    bot_env.DATABASE_FILE = str(db_file)
+    bot_env.init_database()
+    bot_env.WEB_SESSIONS.clear()
+    bot_env.usage_card_mod.clear_usage_card_cache()
+
+    client = TestClient(bot_env.app)
+    r = client.post("/admin/login", data={"password": "testpass"}, follow_redirects=False)
+    assert r.status_code == 303
+    sess_token = client.cookies.get(bot_env.WEB_SESSION_COOKIE)
+    csrf_token = bot_env.WEB_SESSIONS[sess_token]["csrf"]
+
+    # Initially no custom logo uploaded
+    assert client.get("/admin/usage-card/logo").status_code == 404
+
+    # Build a real valid PNG in memory
+    logo_buf = io.BytesIO()
+    Image.new("RGBA", (64, 64), (56, 232, 255, 255)).save(logo_buf, "PNG")
+    logo_bytes = logo_buf.getvalue()
+
+    # Upload custom logo + configurable top-right brand name via multipart form
+    save = client.post(
+        "/admin/usage-card/save",
+        data={
+            "enabled": "1",
+            "notice_text": "روزانه آپدیت می‌شود",
+            "brand_name": "آکوا وی‌پی‌ان",
+            "show_logo": "1",
+            "show_lang_chip": "0",
+            "digits": "fa",
+            "calendar": "jalali",
+            "accent_color": "",
+            "csrf_token": csrf_token,
+        },
+        files={"logo_file": ("my_brand.png", logo_bytes, "image/png")},
+        follow_redirects=False,
+    )
+    assert save.status_code == 303
+    saved_logo = persist_dir / "usage_card_logo.png"
+    assert saved_logo.is_file()
+    assert saved_logo.read_bytes() == logo_bytes
+
+    # Settings loader picks up the persisted custom logo path & top-right brand name
+    loaded, _ = uc.load_card_settings_from_db(bot_env.get_bot_setting)
+    assert loaded.brand_name == "آکوا وی‌پی‌ان"
+    assert loaded.brand_is_explicit is True
+    assert loaded.logo_path == str(saved_logo)
+
+    # Logo endpoint serves the uploaded logo and preview renders cleanly
+    logo_res = client.get("/admin/usage-card/logo")
+    assert logo_res.status_code == 200
+    assert logo_res.headers["content-type"].startswith("image/png")
+    assert logo_res.content == logo_bytes
+
+    prev = client.get("/admin/usage-card/preview.png")
+    assert prev.status_code == 200
+    _open_valid_image(prev.content)
+
+    # Reject spoofed/invalid upload without overwriting the valid saved logo
+    bad_save = client.post(
+        "/admin/usage-card/save",
+        data={"enabled": "1", "brand_name": "آکوا وی‌پی‌ان", "csrf_token": csrf_token},
+        files={"logo_file": ("evil.png", b"not-a-real-image", "image/png")},
+        follow_redirects=False,
+    )
+    assert bad_save.status_code == 303
+    assert saved_logo.read_bytes() == logo_bytes
+
+    # Delete custom logo using only multipart csrf_token (same as browser form submission, no X-CSRF-Token header)
+    del_res = client.post(
+        "/admin/usage-card/logo/delete",
+        data={"csrf_token": csrf_token},
+        follow_redirects=False,
+    )
+    assert del_res.status_code == 303
+    assert not saved_logo.exists()
+    assert client.get("/admin/usage-card/logo").status_code == 404
+    loaded_after, _ = uc.load_card_settings_from_db(bot_env.get_bot_setting)
+    assert loaded_after.logo_path is None
+
+
+def test_usage_card_cache_invalidates_on_logo_change_and_settings_version(tmp_path):
+    uc.clear_usage_card_cache()
+    logo1 = tmp_path / "logo1.png"
+    logo2 = tmp_path / "logo2.png"
+    Image.new("RGBA", (32, 32), (255, 0, 0, 255)).save(logo1, "PNG")
+    Image.new("RGBA", (32, 32), (0, 255, 0, 255)).save(logo2, "PNG")
+    data = uc.UsageCardData(
+        config_id=303,
+        username="logo_cache_user",
+        used_bytes=5.0 * GB,
+        total_bytes=20.0 * GB,
+        expiry_ms=FIXED_NOW_MS + 10 * 86_400_000,
+        status="active",
+        now_ms=FIXED_NOW_MS,
+    )
+    s1 = uc.CardSettings(brand_name="BrandA", logo_path=str(logo1))
+    s2 = uc.CardSettings(brand_name="BrandA", logo_path=str(logo2))
+    b1, fmt1, k1 = uc.render_usage_card_cached(data, settings=s1, settings_version="v1")
+    b2, fmt2, k2 = uc.render_usage_card_cached(data, settings=s2, settings_version="v1")
+    assert k1 != k2
+    assert fmt1 in ("png", "jpeg") and fmt2 in ("png", "jpeg")
+    assert b1 != b2
+    b3, _, k3 = uc.render_usage_card_cached(data, settings=s1, settings_version="v2")
+    assert k3 != k1
+    uc.clear_usage_card_cache()

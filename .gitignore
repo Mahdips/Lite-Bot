@@ -20,6 +20,7 @@ venv/
 *.log
 backups/
 backup_*.db
+usage_card_logo.*
 
 # Local upload staging folder (build artifact, not for the repo)
 AVAL_Bot_upload/

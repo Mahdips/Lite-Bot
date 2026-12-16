@@ -1644,31 +1644,50 @@ async def _render_admin_section(section: str, request: Request, connection, sale
         else:
             source_hint = "هنوز پنل یا نام برندی ثبت نشده است؛ در صورت خالی‌بودن، نام از پنل تشخیص داده می‌شود."
         preview_ts = int(time.time())
+        has_custom_logo = usage_card_mod.find_custom_logo_path(_usage_card_logo_dir()) is not None
+        logo_thumb_url = f"/admin/usage-card/logo?t={preview_ts}" if has_custom_logo else BRAND_LOGO_URI
         body = _JINJA.from_string("""
 <div class='card'>
   <div class='section-head'>
     <div>
       <h2>🖼 تنظیمات تصویر کارت مصرف اشتراک</h2>
-      <p class='muted'>ظاهر، بنر اطلاع‌رسانی، لوگو، اعداد و تقویم کارت مصرفی که کاربران هنگام بررسی اشتراک دریافت می‌کنند را از اینجا تنظیم کنید.</p>
+      <p class='muted'>ظاهر، نام نمایشی گوشه بالا-راست، لوگوی اختصاصی، بنر اطلاع‌رسانی، اعداد و تقویم کارت مصرفی که کاربران دریافت می‌کنند را از اینجا تنظیم کنید.</p>
     </div>
   </div>
   <div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;align-items:start;margin-top:14px'>
-    <form method='post' action='/admin/usage-card/save' class='form-grid' id='uc_form'>
+    <form method='post' action='/admin/usage-card/save' enctype='multipart/form-data' class='form-grid' id='uc_form'>
       <div class='field'>
         <label>وضعیت ارسال تصویر کارت مصرف</label>
         <select name='enabled' id='uc_enabled'>
-          <option value='1' {% if s.enabled %}selected{% endif %}>روشن (ارسال تصویر شیشه‌ای)</option>
+          <option value='1' {% if s.enabled %}selected{% endif %}>روشن (ارسال تصویر کارت مصرف)</option>
           <option value='0' {% if not s.enabled %}selected{% endif %}>خاموش (فقط متن ساده)</option>
         </select>
       </div>
       <div class='field'>
-        <label>متن بنر اطلاع‌رسانی (خالی = مخفی)</label>
-        <input name='notice_text' id='uc_notice_text' maxlength='90' value='{{ s.notice_text }}' placeholder='مثلاً: روزانه آپدیت می‌شود'>
+        <label>نام نمایشی گوشه بالا-راست کارت (خالی = تشخیص خودکار از پنل)</label>
+        <input name='brand_name' id='uc_brand_name' maxlength='48' value='{{ brand_input }}' placeholder='{{ default_brand }}'>
+        <div class='hint'>{{ source_hint }}</div>
+      </div>
+      <div class='field' style='grid-column:1/-1'>
+        <label>آپلود لوگوی اختصاصی کارت مصرف (PNG / JPG / WebP — حداکثر ۲ مگابایت)</label>
+        <div style='display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:6px'>
+          <div style='width:60px;height:60px;border-radius:14px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.05);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0'>
+            <img id='uc_logo_thumb' src='{{ logo_thumb_url }}' alt='لوگو' style='max-width:52px;max-height:52px;object-fit:contain' onerror="this.style.display='none'">
+          </div>
+          <div style='flex:1;min-width:200px;display:flex;flex-direction:column;gap:8px'>
+            <input type='file' name='logo_file' id='uc_logo_file' accept='.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp'>
+            <div class='hint'>در صورت آپلود نکردن، لوگوی پیش‌فرض نمایش داده می‌شود. پس از انتخاب فایل، روی «ذخیره تنظیمات» بزنید.</div>
+            {% if has_custom_logo %}
+            <div>
+              <button class='btn secondary' type='submit' formaction='/admin/usage-card/logo/delete' formnovalidate style='padding:6px 12px;font-size:12px'>🗑 حذف لوگوی اختصاصی (بازگشت به پیش‌فرض)</button>
+            </div>
+            {% endif %}
+          </div>
+        </div>
       </div>
       <div class='field'>
-        <label>نام برند در کارت (خالی = تشخیص خودکار از پنل)</label>
-        <input name='brand_name' id='uc_brand_name' maxlength='40' value='{{ brand_input }}' placeholder='{{ default_brand }}'>
-        <div class='hint'>{{ source_hint }}</div>
+        <label>متن بنر اطلاع‌رسانی (خالی = مخفی)</label>
+        <input name='notice_text' id='uc_notice_text' maxlength='90' value='{{ s.notice_text }}' placeholder='مثلاً: روزانه آپدیت می‌شود'>
       </div>
       <div class='field'>
         <label>نمایش لوگو در هدر</label>
@@ -1700,7 +1719,7 @@ async def _render_admin_section(section: str, request: Request, connection, sale
       </div>
       <div class='field'>
         <label>رنگ تأکید اختیاری (Hex — خالی = خودکار بر اساس درصد باقی‌مانده)</label>
-        <input name='accent_color' id='uc_accent_color' dir='ltr' maxlength='7' value='{{ s.accent_color }}' placeholder='#38e8ff'>
+        <input name='accent_color' id='uc_accent_color' dir='ltr' maxlength='7' value='{{ s.accent_color }}' placeholder='#5ce8ff'>
       </div>
       <div class='form-actions' style='grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap'>
         <button class='btn' type='submit'>💾 ذخیره تنظیمات</button>
@@ -1719,7 +1738,7 @@ function ucRefreshPreview(){
   if(!f)return;
   var fd=new FormData(f);
   var p=new URLSearchParams();
-  fd.forEach(function(v,k){if(k!=='csrf_token')p.set(k,String(v));});
+  fd.forEach(function(v,k){if(k!=='csrf_token'&&k!=='logo_file')p.set(k,String(v));});
   var img=document.getElementById('uc_preview_img');
   if(img){img.src='/admin/usage-card/preview.png?'+p.toString()+'&t='+Date.now();}
 }
@@ -1730,6 +1749,8 @@ function ucRefreshPreview(){
             default_brand=detected_brand or "تشخیص خودکار از پنل",
             source_hint=source_hint,
             preview_ts=preview_ts,
+            has_custom_logo=has_custom_logo,
+            logo_thumb_url=logo_thumb_url,
         )
         title = "کارت مصرف"
     else:
@@ -2052,6 +2073,28 @@ async def web_discounts_export(request: Request):
     )
 
 
+_USAGE_CARD_MAX_LOGO_BYTES = 2 * 1024 * 1024
+_USAGE_CARD_LOGO_MIME = {
+    "PNG": "image/png",
+    "JPEG": "image/jpeg",
+    "WEBP": "image/webp",
+}
+
+
+def _usage_card_logo_dir() -> Path:
+    return Path(DATABASE_FILE).resolve().parent
+
+
+def _delete_custom_usage_card_logos(logo_dir: Path) -> None:
+    for ext in usage_card_mod.CUSTOM_LOGO_SUFFIXES:
+        p = logo_dir / f"{usage_card_mod.CUSTOM_LOGO_STEM}{ext}"
+        if p.is_file():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
 @app.post("/admin/usage-card/save")
 async def web_usage_card_save(request: Request):
     if not web_guard(request):
@@ -2059,7 +2102,7 @@ async def web_usage_card_save(request: Request):
     form = await request.form()
     enabled = "0" if str(form.get("enabled") or "1") == "0" else "1"
     notice_text = str(form.get("notice_text") or "").strip()[:90]
-    brand_val = str(form.get("brand_name") or "").strip()[:40]
+    brand_val = str(form.get("brand_name") or "").strip()[:48]
     show_logo = "0" if str(form.get("show_logo") or "1") == "0" else "1"
     show_lang = "1" if str(form.get("show_lang_chip") or "0") == "1" else "0"
     digits = "en" if str(form.get("digits") or "fa").lower() == "en" else "fa"
@@ -2076,12 +2119,78 @@ async def web_usage_card_save(request: Request):
     set_bot_setting("usage_card_digits", digits)
     set_bot_setting("usage_card_calendar", calendar)
     set_bot_setting("usage_card_accent_color", accent)
+
+    flash_msg = "✅ تنظیمات کارت مصرف ذخیره شد."
+    logo_upload = form.get("logo_file")
+    if logo_upload is not None and hasattr(logo_upload, "read") and getattr(logo_upload, "filename", ""):
+        raw = await logo_upload.read(_USAGE_CARD_MAX_LOGO_BYTES + 1)
+        if not raw:
+            flash_msg = "⚠️ تنظیمات ذخیره شد اما فایل لوگو خالی بود."
+        elif len(raw) > _USAGE_CARD_MAX_LOGO_BYTES:
+            flash_msg = "⚠️ تنظیمات ذخیره شد اما حجم فایل لوگو بیشتر از ۲ مگابایت است."
+        else:
+            try:
+                from PIL import Image as _PILImage
+                with _PILImage.open(BytesIO(raw)) as im:
+                    im.verify()
+                with _PILImage.open(BytesIO(raw)) as im:
+                    img_fmt = (im.format or "").upper()
+                ext_map = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
+                if img_fmt not in ext_map:
+                    raise ValueError("unsupported image format")
+                logo_dir = _usage_card_logo_dir()
+                logo_dir.mkdir(parents=True, exist_ok=True)
+                _delete_custom_usage_card_logos(logo_dir)
+                dest = logo_dir / f"{usage_card_mod.CUSTOM_LOGO_STEM}{ext_map[img_fmt]}"
+                dest.write_bytes(raw)
+                flash_msg = "✅ تنظیمات و لوگوی جدید کارت مصرف ذخیره شد."
+            except Exception:
+                logger.warning("Rejected invalid usage card logo upload", exc_info=True)
+                flash_msg = "⚠️ تنظیمات ذخیره شد اما فایل لوگو معتبر نبود (فقط PNG، JPG یا WebP مجاز است)."
+
     set_bot_setting("usage_card_version", str(int(time.time() * 1000)))
     clear_vpn_name_cache()
     usage_card_mod.clear_usage_card_cache()
     return RedirectResponse(
-        f"/admin?section=usage_card&flash={quote('✅ تنظیمات کارت مصرف ذخیره شد.')}",
+        f"/admin?section=usage_card&flash={quote(flash_msg)}",
         status_code=303,
+    )
+
+
+@app.post("/admin/usage-card/logo/delete")
+async def web_usage_card_logo_delete(request: Request):
+    if not web_guard(request):
+        return RedirectResponse("/admin", status_code=303)
+    _delete_custom_usage_card_logos(_usage_card_logo_dir())
+    set_bot_setting("usage_card_version", str(int(time.time() * 1000)))
+    usage_card_mod.clear_usage_card_cache()
+    return RedirectResponse(
+        f"/admin?section=usage_card&flash={quote('✅ لوگوی اختصاصی حذف شد و به لوگوی پیش‌فرض برگشت.')}",
+        status_code=303,
+    )
+
+
+@app.get("/admin/usage-card/logo")
+async def web_usage_card_logo(request: Request):
+    if not web_guard(request):
+        return Response(status_code=403)
+    custom = usage_card_mod.find_custom_logo_path(_usage_card_logo_dir())
+    if custom is None:
+        return Response(status_code=404)
+    data = custom.read_bytes()
+    etag = f'"{int(custom.stat().st_mtime_ns)}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304)
+    try:
+        from PIL import Image as _PILImage
+        with _PILImage.open(BytesIO(data)) as im:
+            media_type = _USAGE_CARD_LOGO_MIME.get((im.format or "").upper(), "application/octet-stream")
+    except Exception:
+        return Response(status_code=404)
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=3600", "ETag": etag},
     )
 
 
@@ -2101,7 +2210,7 @@ async def web_usage_card_preview(request: Request):
     q_accent = qp.get("accent_color")
     eff_digits = q_digits if q_digits in ("fa", "en") else base_settings.digits
     if q_brand is not None:
-        preview_brand = q_brand.strip()[:40] or fallback_brand
+        preview_brand = q_brand.strip()[:48] or fallback_brand
     else:
         preview_brand = base_settings.brand_name if base_settings.brand_is_explicit else fallback_brand
     preview_settings = usage_card_mod.CardSettings(
@@ -2115,6 +2224,7 @@ async def web_usage_card_preview(request: Request):
         calendar=(q_cal if q_cal in ("jalali", "gregorian") else base_settings.calendar),
         accent_color=(q_accent if q_accent is not None else base_settings.accent_color)[:7],
         lang_code="FA" if eff_digits != "en" else "EN",
+        logo_path=base_settings.logo_path,
     )
     sample_now = int(time.time() * 1000)
     gb = 1024 ** 3
