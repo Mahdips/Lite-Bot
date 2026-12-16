@@ -206,6 +206,41 @@ def _extract_csrf_from_raw_body(content_type: str, raw_body: bytes) -> str:
     return ""
 
 
+def _normalize_origin(scheme: str, host: str) -> str:
+    scheme_l = (scheme or "").strip().lower()
+    host_l = (host or "").strip().lower()
+    if scheme_l == "https" and host_l.endswith(":443"):
+        host_l = host_l[:-4]
+    elif scheme_l == "http" and host_l.endswith(":80"):
+        host_l = host_l[:-3]
+    return f"{scheme_l}://{host_l}"
+
+
+def _expected_request_origin(request) -> str:
+    """Rebuild the browser-facing origin (scheme://host[:port]).
+
+    Behind an HTTPS-terminating reverse proxy (Railway, Nginx, Cloudflare),
+    uvicorn receives plain HTTP while the browser sends Origin/Referer on
+    https://. Prefer X-Forwarded-Proto and X-Forwarded-Host (first hop) over
+    the raw ASGI scheme/netloc, falling back to Host and request.url.
+    """
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if fwd_proto in ("http", "https"):
+        scheme = fwd_proto
+    else:
+        scheme = (getattr(getattr(request, "url", None), "scheme", "") or "http").lower()
+
+    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+    raw_host = (request.headers.get("host") or "").strip().lower()
+    netloc = (
+        getattr(getattr(request, "url", None), "netloc", "") or ""
+    ).strip().lower()
+    host = fwd_host or raw_host or netloc
+    if not host or any(ch in host for ch in ("/", "\\", "@", "?", "#", " ", "\t", "\r", "\n")):
+        return ""
+    return _normalize_origin(scheme, host)
+
+
 async def _verify_csrf(request) -> bool:
     token = request.cookies.get(WEB_SESSION_COOKIE)
     record = WEB_SESSIONS.get(token)
@@ -215,14 +250,16 @@ async def _verify_csrf(request) -> bool:
     sfs = (request.headers.get("sec-fetch-site") or "").strip().lower()
     if sfs and sfs not in ("same-origin", "none"):
         return False
-    expected_origin = f"{request.url.scheme}://{request.url.netloc}".lower()
+    expected_origin = _expected_request_origin(request)
+    if not expected_origin:
+        return False
     origin = (request.headers.get("origin") or "").strip().lower()
     if origin and origin != expected_origin:
         return False
     referer = (request.headers.get("referer") or "").strip()
     if referer:
         parsed = urlsplit(referer)
-        if parsed.scheme and parsed.netloc and f"{parsed.scheme}://{parsed.netloc}".lower() != expected_origin:
+        if parsed.scheme and parsed.netloc and _normalize_origin(parsed.scheme, parsed.netloc) != expected_origin:
             return False
     # 2. Sessions created by POST /admin/login carry a token that MUST match.
     expected = str(record.get("csrf") or "")
@@ -1682,7 +1719,7 @@ function ucRefreshPreview(){
   if(!f)return;
   var fd=new FormData(f);
   var p=new URLSearchParams();
-  fd.forEach(function(v,k){p.set(k,String(v));});
+  fd.forEach(function(v,k){if(k!=='csrf_token')p.set(k,String(v));});
   var img=document.getElementById('uc_preview_img');
   if(img){img.src='/admin/usage-card/preview.png?'+p.toString()+'&t='+Date.now();}
 }

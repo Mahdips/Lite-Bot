@@ -131,6 +131,190 @@ def test_real_session_csrf_enforcement(audit_env):
     assert bot.brand_name() == "برند هدر"
 
 
+# ── 1b. Saving behind an HTTPS-terminating proxy (Railway) ───────────────────
+#
+# Railway terminates TLS at its edge and speaks plain HTTP to uvicorn, so the
+# app sees scheme=http while the browser sends Origin/Referer on https://.
+# Every authenticated POST used to be rejected with 403 "CSRF" before reaching
+# its handler. Only X-Forwarded-Proto/Host from the proxy may rebuild the public
+# origin; the cross-site checks stay strict.
+
+RAILWAY_HEADERS = {
+    "Host": "lite-bot-production.up.railway.app",
+    "X-Forwarded-Proto": "https",
+    "X-Forwarded-Host": "lite-bot-production.up.railway.app",
+    "Origin": "https://lite-bot-production.up.railway.app",
+    "Referer": "https://lite-bot-production.up.railway.app/admin?section=usage_card",
+    "Sec-Fetch-Site": "same-origin",
+}
+
+
+def _login_behind_proxy(client: TestClient) -> str:
+    res = client.post(
+        "/admin/login",
+        data={"password": "audit-pass-123"},
+        headers={**RAILWAY_HEADERS, "Origin": "https://testserver"},
+        follow_redirects=False,
+    )
+    assert res.status_code == 303
+    # the session cookie must carry Secure, otherwise the browser drops it on https
+    assert "secure" in res.headers.get("set-cookie", "").lower()
+    token = client.cookies.get(bot.WEB_SESSION_COOKIE)
+    assert token and token in bot.WEB_SESSIONS
+    return bot.WEB_SESSIONS[token]["csrf"]
+
+
+def test_save_forms_work_behind_https_proxy(audit_env):
+    client, _ = audit_env
+    csrf = _login_behind_proxy(client)
+
+    # Browser on HTTPS sends Sec-Fetch-Site: same-origin + Origin/Referer on https://<public>.
+    # Use base_url="https://testserver" on a fresh client so httpx sends the Secure cookie
+    # on every request (matching real browsers on https://*.up.railway.app).
+    with TestClient(bot.app, base_url="https://testserver") as https_client:
+        https_client.cookies.set(bot.WEB_SESSION_COOKIE, client.cookies.get(bot.WEB_SESSION_COOKIE))
+
+        # Missing Sec-Fetch-Site still checks Origin/Referer (ensuring we don't pass by accident
+        # if Sec-Fetch-Site were missing or checked alone).
+        # 1. Usage card save via form body csrf_token behind Railway proxy
+        r_card = https_client.post(
+            "/admin/usage-card/save",
+            data={"enabled": "1", "notice_text": "پشت پروکسی", "csrf_token": csrf},
+            headers=RAILWAY_HEADERS,
+            follow_redirects=False,
+        )
+        assert r_card.status_code == 303, r_card.text[:300]
+        assert "usage_card" in r_card.headers["location"]
+        assert bot.get_bot_setting("usage_card_notice_text", "") == "پشت پروکسی"
+
+        # 2. Mandatory membership global toggle behind Railway proxy
+        r_channels = https_client.post(
+            "/admin/channels/global",
+            data={"enabled": "1", "cache_ttl": "60", "csrf_token": csrf},
+            headers=RAILWAY_HEADERS,
+            follow_redirects=False,
+        )
+        assert r_channels.status_code == 303, r_channels.text[:300]
+        assert "channels" in r_channels.headers["location"]
+
+        # 3. Runtime config save behind Railway proxy
+        r_runtime = https_client.post(
+            "/admin/runtime/config",
+            data={"brand_name": "برند پروکسی", "csrf_token": csrf},
+            headers=RAILWAY_HEADERS,
+            follow_redirects=False,
+        )
+        assert r_runtime.status_code == 303, r_runtime.text[:300]
+        assert bot.brand_name() == "برند پروکسی"
+
+        # 4. Works when proxy sends X-Forwarded-Proto: https + Host (without X-Forwarded-Host)
+        no_fwd_host = {k: v for k, v in RAILWAY_HEADERS.items() if k != "X-Forwarded-Host"}
+        r_no_fhost = https_client.post(
+            "/admin/runtime/config",
+            data={"brand_name": "برند بدون فوروارد هاست", "csrf_token": csrf},
+            headers=no_fwd_host,
+            follow_redirects=False,
+        )
+        assert r_no_fhost.status_code == 303, r_no_fhost.text[:300]
+        assert bot.brand_name() == "برند بدون فوروارد هاست"
+
+        # 5. X-CSRF-Token header (fetch wrapper) behind Railway proxy
+        r_hdr = https_client.post(
+            "/admin/runtime/config",
+            data={"brand_name": "برند هدر پروکسی"},
+            headers={**RAILWAY_HEADERS, "X-CSRF-Token": csrf},
+            follow_redirects=False,
+        )
+        assert r_hdr.status_code == 303, r_hdr.text[:300]
+        assert bot.brand_name() == "برند هدر پروکسی"
+
+        # 6. Multipart form upload with csrf_token in body (no X-CSRF-Token header)
+        r_mp = https_client.post(
+            "/admin/backups/upload",
+            data={"csrf_token": csrf},
+            files={"file": ("bad.txt", b"not-a-db", "text/plain")},
+            headers=RAILWAY_HEADERS,
+            follow_redirects=False,
+        )
+        assert r_mp.status_code == 303, r_mp.text[:300]
+        assert "/admin/backups" in r_mp.headers["location"]
+
+        # 7. Cross-site Origin is still rejected even behind proxy
+        r_cross = https_client.post(
+            "/admin/usage-card/save",
+            data={"enabled": "1", "csrf_token": csrf},
+            headers={**RAILWAY_HEADERS, "Origin": "https://evil.example"},
+            follow_redirects=False,
+        )
+        assert r_cross.status_code == 403
+
+        # 8. Cross-site Referer is still rejected even behind proxy
+        r_bad_ref = https_client.post(
+            "/admin/usage-card/save",
+            data={"enabled": "1", "csrf_token": csrf},
+            headers={**RAILWAY_HEADERS, "Referer": "https://evil.example/attack"},
+            follow_redirects=False,
+        )
+        assert r_bad_ref.status_code == 403
+
+        # 9. Plain HTTP origin against HTTPS proxy is rejected
+        r_http_origin = https_client.post(
+            "/admin/usage-card/save",
+            data={"enabled": "1", "csrf_token": csrf},
+            headers={**RAILWAY_HEADERS, "Origin": "http://lite-bot-production.up.railway.app"},
+            follow_redirects=False,
+        )
+        assert r_http_origin.status_code == 403
+
+        # 10. Preview JS must not include csrf_token in preview.png query string
+        uc_page = https_client.get("/admin?section=usage_card")
+        assert uc_page.status_code == 200
+        assert "k!=='csrf_token'" in uc_page.text
+
+    # Direct http (non-proxy) request carrying the session cookie and claiming an https origin is rejected
+    sess_tok = client.cookies.get(bot.WEB_SESSION_COOKIE)
+    with TestClient(bot.app, base_url="http://testserver") as plain_http:
+        plain_http.cookies.set(bot.WEB_SESSION_COOKIE, sess_tok)
+        r_mixed = plain_http.post(
+            "/admin/runtime/config",
+            data={"brand_name": "x", "csrf_token": csrf},
+            headers={
+                "Host": "testserver",
+                "Origin": "https://testserver",
+                "Referer": "https://testserver/admin",
+                "Sec-Fetch-Site": "same-origin",
+            },
+            follow_redirects=False,
+        )
+        assert r_mixed.status_code == 403
+        assert bot.brand_name() != "x"
+
+
+def test_csrf_rejects_forged_forwarded_host(audit_env):
+    """A mismatched or malformed X-Forwarded-Host must never pass CSRF."""
+    client, _ = audit_env
+    csrf = _login_behind_proxy(client)
+    with TestClient(bot.app, base_url="https://testserver") as https_client:
+        https_client.cookies.set(bot.WEB_SESSION_COOKIE, client.cookies.get(bot.WEB_SESSION_COOKIE))
+        r = https_client.post(
+            "/admin/runtime/config",
+            data={"brand_name": "x", "csrf_token": csrf},
+            headers={**RAILWAY_HEADERS, "X-Forwarded-Host": "evil.example"},
+            follow_redirects=False,
+        )
+        assert r.status_code == 403
+        assert bot.brand_name() != "x"
+
+        r_bad_chars = https_client.post(
+            "/admin/runtime/config",
+            data={"brand_name": "x", "csrf_token": csrf},
+            headers={**RAILWAY_HEADERS, "X-Forwarded-Host": "lite-bot-production.up.railway.app/evil"},
+            follow_redirects=False,
+        )
+        assert r_bad_chars.status_code == 403
+        assert bot.brand_name() != "x"
+
+
 # ── 2. Secure cookie behind HTTPS proxy & security headers ───────────────────
 
 
